@@ -1,0 +1,708 @@
+// Headless tests for ReviModal. Build with
+// -DREVIMODAL_BUILD_TESTS=ON. Covers the shared skeleton
+// (snapshots, user presets, A/B, preset count, editor preset-menu
+// sequences) and the modal DSP core from SPEC.md section 9:
+// fundamental frequency / T60, excitation brightness (Mallet,
+// velocity), strike-position mode suppression, note-off / pedal /
+// re-strike / voice stealing, pickup bark, 32-voice CPU load,
+// finiteness at parameter extremes.
+#include <JuceHeader.h>
+#include "../Source/PluginProcessor.h"
+#include "../Source/PluginEditor.h"
+#include "../Source/ParameterSnapshot.h"
+#include <chrono>
+#include <cmath>
+#include <complex>
+#include <cstdio>
+namespace {
+constexpr double SR = 48000.0;
+constexpr double PI = 3.141592653589793;
+int failures = 0; int checks = 0;
+void check (bool ok, const char* what) { ++checks; std::printf ("%s %s\n", ok ? "PASS" : "FAIL", what); if (! ok) ++failures; }
+void info (const char* what, double value) { std::printf ("  [info] %s = %.4f\n", what, value); }
+using P = ReviModalAudioProcessor;
+void setParam (P& p, const char* id, float v) { if (auto* pr = p.getValueTreeState().getParameter (id)) pr->setValueNotifyingHost (pr->convertTo0to1 (v)); }
+float getParam (P& p, const char* id) { return p.getValueTreeState().getRawParameterValue (id)->load(); }
+
+struct Audio { std::vector<float> l, r; bool finite = true; double peak = 0; };
+
+Audio renderDSP (keisoplug::PluginDSP& dsp, const keisoplug::ModalParams& params, double seconds)
+{
+    const int bs = 512;
+    const int total = (int) std::lround (seconds * SR);
+    Audio a; a.l.assign ((size_t) total, 0.0f); a.r.assign ((size_t) total, 0.0f);
+    for (int pos = 0; pos < total; pos += bs)
+    {
+        const int len = std::min (bs, total - pos);
+        dsp.render (a.l.data() + pos, a.r.data() + pos, len, params);
+    }
+    for (float s : a.l) { if (! std::isfinite (s)) a.finite = false; a.peak = std::max (a.peak, (double) std::abs (s)); }
+    for (float s : a.r) { if (! std::isfinite (s)) a.finite = false; a.peak = std::max (a.peak, (double) std::abs (s)); }
+    return a;
+}
+// Let block-rate parameter smoothing settle before striking a note.
+void settleDSP (keisoplug::PluginDSP& dsp, const keisoplug::ModalParams& params)
+{ renderDSP (dsp, params, 0.25); }
+
+double rmsRange (const std::vector<float>& x, double t0, double t1)
+{
+    const int a = juce::jlimit (0, (int) x.size(), (int) (t0 * SR));
+    const int b = juce::jlimit (a, (int) x.size(), (int) (t1 * SR));
+    double sum = 0; for (int i = a; i < b; ++i) sum += (double) x[(size_t) i] * x[(size_t) i];
+    return std::sqrt (sum / std::max (1, b - a));
+}
+// Hann-windowed single-frequency amplitude (relative units).
+double goertzel (const std::vector<float>& x, double t0, double t1, double freq)
+{
+    const int a = juce::jlimit (0, (int) x.size(), (int) (t0 * SR));
+    const int b = juce::jlimit (a, (int) x.size(), (int) (t1 * SR));
+    const int n = b - a; if (n <= 0) return 0;
+    std::complex<double> sum { 0, 0 };
+    for (int i = 0; i < n; ++i)
+    {
+        const double w = 0.5 - 0.5 * std::cos (2 * PI * i / std::max (1, n - 1));
+        sum += (double) x[(size_t) (a + i)] * w
+             * std::exp (std::complex<double> (0, -2 * PI * freq * i / SR));
+    }
+    return 4.0 * std::abs (sum) / n;
+}
+double peakFreqNear (const std::vector<float>& x, double t0, double t1, double lo, double hi)
+{
+    double bestF = lo, bestA = -1;
+    for (double f = lo; f <= hi; f += 2.0)
+    { const double amp = goertzel (x, t0, t1, f); if (amp > bestA) { bestA = amp; bestF = f; } }
+    return bestF;
+}
+double spectralCentroid (const std::vector<float>& x, double t0, double seconds)
+{
+    const int N = 16384;
+    std::vector<std::complex<double>> buf ((size_t) N);
+    const int a = (int) (t0 * SR);
+    const int len = std::min (N, (int) (seconds * SR));
+    for (int i = 0; i < len && a + i < (int) x.size(); ++i)
+    {
+        const double w = 0.5 - 0.5 * std::cos (2 * PI * i / std::max (1, len - 1));
+        buf[(size_t) i] = (double) x[(size_t) (a + i)] * w;
+    }
+    for (int i = 1, j = 0; i < N; ++i)
+    {
+        int bit = N >> 1;
+        for (; j & bit; bit >>= 1) j ^= bit;
+        j ^= bit;
+        if (i < j) std::swap (buf[(size_t) i], buf[(size_t) j]);
+    }
+    for (int len2 = 2; len2 <= N; len2 <<= 1)
+        for (int i = 0; i < N; i += len2)
+            for (int k = 0; k < len2 / 2; ++k)
+            {
+                const auto w = std::exp (std::complex<double> (0, -2 * PI * k / len2));
+                const auto u = buf[(size_t) (i + k)];
+                const auto v = buf[(size_t) (i + k + len2 / 2)] * w;
+                buf[(size_t) (i + k)] = u + v;
+                buf[(size_t) (i + k + len2 / 2)] = u - v;
+            }
+    double num = 0, den = 0;
+    for (int k = 1; k < N / 2; ++k)
+    {
+        const double f = k * SR / N;
+        if (f < 50.0 || f > 12000.0) continue;
+        const double mag = std::abs (buf[(size_t) k]);
+        num += f * mag; den += mag;
+    }
+    return den > 0 ? num / den : 0;
+}
+
+// Fraction of spectral power above 1500 Hz in the attack. The
+// magnitude-weighted centroid is dominated by the fundamental and
+// barely moves; the HF ratio is the sensitive brightness measure.
+double hfRatio (const std::vector<float>& x, double seconds)
+{
+    const int N = 16384;
+    std::vector<std::complex<double>> buf ((size_t) N);
+    const int len = std::min (N, (int) (seconds * SR));
+    for (int i = 0; i < len && i < (int) x.size(); ++i)
+        buf[(size_t) i] = (double) x[(size_t) i];
+    for (int i = 1, j = 0; i < N; ++i)
+    {
+        int bit = N >> 1;
+        for (; j & bit; bit >>= 1) j ^= bit;
+        j ^= bit;
+        if (i < j) std::swap (buf[(size_t) i], buf[(size_t) j]);
+    }
+    for (int len2 = 2; len2 <= N; len2 <<= 1)
+        for (int i = 0; i < N; i += len2)
+            for (int k = 0; k < len2 / 2; ++k)
+            {
+                const auto w = std::exp (std::complex<double> (0, -2 * PI * k / len2));
+                const auto u = buf[(size_t) (i + k)];
+                const auto v = buf[(size_t) (i + k + len2 / 2)] * w;
+                buf[(size_t) (i + k)] = u + v;
+                buf[(size_t) (i + k + len2 / 2)] = u - v;
+            }
+    double hi = 0, tot = 0;
+    for (int k = 1; k < N / 2; ++k)
+    {
+        const double f = k * SR / N;
+        if (f < 50.0 || f > 12000.0) continue;
+        const double power = std::norm (buf[(size_t) k]);
+        tot += power;
+        if (f > 1500.0) hi += power;
+    }
+    return tot > 0 ? hi / tot : 0;
+}
+Audio renderProc (P& p, double seconds, const juce::MidiBuffer& firstMidi = {})
+{
+    const int bs = 512;
+    const int total = (int) std::lround (seconds * SR);
+    Audio a; a.l.assign ((size_t) total, 0.0f); a.r.assign ((size_t) total, 0.0f);
+    bool first = true;
+    for (int pos = 0; pos < total; pos += bs)
+    {
+        const int len = std::min (bs, total - pos);
+        juce::AudioBuffer<float> buf (2, len);
+        juce::MidiBuffer midi = first ? firstMidi : juce::MidiBuffer {};
+        first = false;
+        p.processBlock (buf, midi);
+        for (int n = 0; n < len; ++n)
+        { a.l[(size_t) (pos + n)] = buf.getSample (0, n); a.r[(size_t) (pos + n)] = buf.getSample (1, n); }
+    }
+    for (float s : a.l) { if (! std::isfinite (s)) a.finite = false; a.peak = std::max (a.peak, (double) std::abs (s)); }
+    return a;
+}
+void settle (P& p) { renderProc (p, 0.05); }
+keisoplug::ModalParams baseParams (int model)
+{
+    keisoplug::ModalParams p; p.model = model; return p;
+}
+} // namespace
+
+int main()
+{
+    juce::ScopedJuceInitialiser_GUI init;
+    // --- Factory preset count: 14 (SPEC.md section 5) ---
+    {
+        P p;
+        int count = 0;
+        if (auto* choice = dynamic_cast<juce::AudioParameterChoice*> (p.getValueTreeState().getParameter (P::presetParameterID))) count = choice->choices.size();
+        check (count == 14, "factory presets == 14");
+        check (p.acceptsMidi(), "instrument accepts MIDI");
+    }
+    // --- Silence without MIDI; a note sounds, finite, bounded ---
+    {
+        P p; p.prepareToPlay (SR, 512);
+        auto silent = renderProc (p, 0.2);
+        check (silent.finite && silent.peak < 1.0e-6, "no MIDI -> silence");
+        juce::MidiBuffer midi;
+        midi.addEvent (juce::MidiMessage::noteOn (1, 60, (juce::uint8) 110), 0);
+        auto a = renderProc (p, 0.5, midi);
+        info ("single note peak", a.peak);
+        check (a.finite && a.peak > 0.05 && a.peak < 1.5, "MIDI note sounds, finite, bounded peak");
+        check (p.getActiveVoiceCount() >= 1, "voice is active after note-on");
+    }
+    // --- Snapshot round-trip; Output excluded ---
+    {
+        P p; p.prepareToPlay (SR, 512);
+        setParam (p, P::malletParameterID, 33.0f);
+        setParam (p, P::outputParameterID, -6.0f);
+        auto snap = p.captureParameterSnapshot();
+        setParam (p, P::malletParameterID, 77.0f);
+        setParam (p, P::outputParameterID, 3.0f);
+        p.applyParameterSnapshot (snap);
+        check (std::abs (getParam (p, P::malletParameterID) - 33.0f) < 0.01f, "snapshot round-trip restores values");
+        check (std::abs (getParam (p, P::outputParameterID) - 3.0f) < 0.01f, "snapshot excludes Output");
+    }
+    // --- A/B: copy A to B, switch slots ---
+    {
+        P p; p.prepareToPlay (SR, 512);
+        setParam (p, P::malletParameterID, 25.0f);
+        p.copyABSlotAToB();
+        check (p.getABSlot (1).initialised, "A/B copy initialises slot B");
+        setParam (p, P::malletParameterID, 60.0f);
+        p.setActiveABSlot (1);
+        check (std::abs (getParam (p, P::malletParameterID) - 25.0f) < 0.01f, "switching to B restores the copied values");
+        p.setActiveABSlot (0);
+        check (std::abs (getParam (p, P::malletParameterID) - 60.0f) < 0.01f, "switching back to A restores A's edits");
+    }
+    // --- User preset file round-trip ---
+    {
+        P p; p.prepareToPlay (SR, 512);
+        const juce::String name = "ReviModal Self Test";
+        keisoplug::deleteUserPreset (name);
+        setParam (p, P::malletParameterID, 42.0f);
+        check (p.saveUserPreset (name), "user preset save");
+        check (p.userPresetExists (name), "user preset exists after save");
+        setParam (p, P::malletParameterID, 5.0f);
+        check (p.loadUserPreset (name) && std::abs (getParam (p, P::malletParameterID) - 42.0f) < 0.01f, "user preset load restores values");
+        check (p.deleteUserPreset (name), "user preset delete");
+    }
+    // --- State save / restore round-trip ---
+    {
+        P p; p.prepareToPlay (SR, 512);
+        setParam (p, P::malletParameterID, 33.0f);
+        setParam (p, P::modelParameterID, 2.0f);
+        juce::MemoryBlock state; p.getStateInformation (state);
+        setParam (p, P::malletParameterID, 80.0f);
+        setParam (p, P::modelParameterID, 5.0f);
+        p.setStateInformation (state.getData(), (int) state.getSize());
+        check (std::abs (getParam (p, P::malletParameterID) - 33.0f) < 0.01f
+               && (int) getParam (p, P::modelParameterID) == 2,
+               "state save/restore round-trip");
+    }
+    // === PLUGIN-SPECIFIC DSP TESTS (SPEC.md section 9) ===
+    // --- Fundamental frequency per model family ---
+    for (int model : { 0, 2, 7 })
+    {
+        keisoplug::PluginDSP dsp; dsp.prepare (SR, 512);
+        auto params = baseParams (model); params.noise = 0; params.pickup = 0;
+        settleDSP (dsp, params);
+        dsp.noteOn (60, 0.85f, params);
+        auto a = renderDSP (dsp, params, 1.0);
+        const double f = peakFreqNear (a.l, 0.1, 0.9, 210.0, 320.0);
+        info ((juce::String ("model ") + keisoplug::PluginDSP::getModelName (model) + " peak freq").toRawUTF8(), f);
+        check (std::abs (f - 261.63) / 261.63 < 0.03,
+               (juce::String ("fundamental freq at C4: ") + keisoplug::PluginDSP::getModelName (model)).toRawUTF8());
+    }
+    // --- Fundamental T60 (tine table value 7.0 s at C4) ---
+    {
+        keisoplug::PluginDSP dsp; dsp.prepare (SR, 512);
+        auto params = baseParams (0); params.noise = 0; params.pickup = 0; params.body = 0;
+        settleDSP (dsp, params);
+        dsp.noteOn (60, 0.85f, params);
+        auto a = renderDSP (dsp, params, 4.2);
+        const double a1 = goertzel (a.l, 0.5, 1.5, 261.63);
+        const double a2 = goertzel (a.l, 3.0, 4.0, 261.63);
+        const double t60 = 6.9078 * 2.5 / std::log (a1 / a2);
+        info ("tine fundamental T60 estimate (table 7.0)", t60);
+        check (t60 > 4.5 && t60 < 11.0, "fundamental T60 matches table within tolerance");
+    }
+    // --- Mallet hardness raises spectral centroid ---
+    {
+        double centroid[2] = { 0, 0 };
+        for (int i = 0; i < 2; ++i)
+        {
+            keisoplug::PluginDSP dsp; dsp.prepare (SR, 512);
+            auto params = baseParams (2); params.noise = 0;
+            params.mallet = i == 0 ? 5.0f : 95.0f;
+            settleDSP (dsp, params);
+            dsp.noteOn (60, 0.8f, params);
+            auto a = renderDSP (dsp, params, 0.4);
+            centroid[i] = hfRatio (a.l, 0.15);
+        }
+        info ("HF ratio mallet soft", centroid[0]); info ("HF ratio mallet hard", centroid[1]);
+        check (centroid[1] > centroid[0] * 2.0, "harder mallet -> brighter (HF ratio up)");
+    }
+    // --- Velocity raises spectral centroid ---
+    {
+        double centroid[2] = { 0, 0 };
+        for (int i = 0; i < 2; ++i)
+        {
+            keisoplug::PluginDSP dsp; dsp.prepare (SR, 512);
+            auto params = baseParams (0); params.noise = 0; params.pickup = 0;
+            settleDSP (dsp, params);
+            dsp.noteOn (60, i == 0 ? 0.25f : 1.0f, params);
+            auto a = renderDSP (dsp, params, 0.4);
+            centroid[i] = hfRatio (a.l, 0.15);
+        }
+        info ("HF ratio vel low", centroid[0]); info ("HF ratio vel high", centroid[1]);
+        check (centroid[1] > centroid[0] * 1.5, "higher velocity -> brighter (HF ratio up)");
+    }
+    // --- Strike at centre suppresses the even-shape mode ---
+    {
+        double ratio[2] = { 0, 0 };
+        for (int i = 0; i < 2; ++i)
+        {
+            keisoplug::PluginDSP dsp; dsp.prepare (SR, 512);
+            auto params = baseParams (2); params.noise = 0; params.mallet = 80;
+            params.strike = i == 0 ? 0.0f : 70.0f;
+            settleDSP (dsp, params);
+            dsp.noteOn (60, 0.85f, params);
+            auto a = renderDSP (dsp, params, 0.6);
+            ratio[i] = goertzel (a.l, 0.02, 0.4, 261.63 * 3.92)
+                     / std::max (1.0e-9, goertzel (a.l, 0.02, 0.4, 261.63));
+        }
+        info ("mode 3.92 ratio strike centre", ratio[0]);
+        info ("mode 3.92 ratio strike off-centre", ratio[1]);
+        check (ratio[0] < ratio[1] * 0.35, "centre strike suppresses even-shape mode");
+    }
+    // --- Note-off damper vs held ---
+    {
+        double tail[2] = { 0, 0 };
+        for (int i = 0; i < 2; ++i)
+        {
+            keisoplug::PluginDSP dsp; dsp.prepare (SR, 512);
+            auto params = baseParams (0); params.noise = 0; params.pickup = 0;
+            settleDSP (dsp, params);
+            dsp.noteOn (60, 0.85f, params);
+            renderDSP (dsp, params, 0.3);
+            if (i == 1) dsp.noteOff (60, params);
+            auto a = renderDSP (dsp, params, 1.0);
+            tail[i] = rmsRange (a.l, 0.6, 1.0);
+        }
+        info ("tail RMS held", tail[0]); info ("tail RMS released", tail[1]);
+        check (tail[1] < tail[0] * 0.25, "note-off damper stops the voice");
+    }
+    // --- Sustain pedal holds, pedal-up releases ---
+    {
+        keisoplug::PluginDSP dsp; dsp.prepare (SR, 512);
+        auto params = baseParams (0); params.noise = 0; params.pickup = 0;
+        settleDSP (dsp, params);
+        dsp.noteOn (60, 0.85f, params);
+        renderDSP (dsp, params, 0.2);
+        dsp.setPedal (true, params);
+        dsp.noteOff (60, params);
+        auto held = renderDSP (dsp, params, 0.6);
+        const double heldRms = rmsRange (held.l, 0.3, 0.6);
+        dsp.setPedal (false, params);
+        auto rel = renderDSP (dsp, params, 1.0);
+        const double relRms = rmsRange (rel.l, 0.6, 1.0);
+        info ("pedal held RMS", heldRms); info ("pedal released RMS", relRms);
+        check (heldRms > 0.01 && relRms < heldRms * 0.25, "CC64 pedal holds then releases");
+    }
+    // --- Same-note re-strike: old voice fades, one voice remains ---
+    {
+        keisoplug::PluginDSP dsp; dsp.prepare (SR, 512);
+        auto params = baseParams (0); params.noise = 0; params.pickup = 0;
+        settleDSP (dsp, params);
+        dsp.noteOn (60, 0.85f, params);
+        renderDSP (dsp, params, 0.3);
+        dsp.noteOn (60, 0.85f, params);
+        auto a = renderDSP (dsp, params, 0.2);
+        double maxDiff = 0;
+        for (size_t i = 1; i < a.l.size(); ++i)
+            maxDiff = std::max (maxDiff, (double) std::abs (a.l[i] - a.l[i - 1]));
+        info ("re-strike max sample diff", maxDiff);
+        check (dsp.getActiveVoiceCount() == 1, "re-strike leaves one voice");
+        check (a.finite && maxDiff < 0.25, "re-strike has no click step");
+    }
+    // --- Voice stealing caps at 32 ---
+    {
+        keisoplug::PluginDSP dsp; dsp.prepare (SR, 512);
+        auto params = baseParams (7); params.noise = 0;
+        settleDSP (dsp, params);
+        for (int n = 0; n < 40; ++n) dsp.noteOn (30 + n, 0.8f, params);
+        auto a = renderDSP (dsp, params, 0.2);
+        check (dsp.getActiveVoiceCount() == 32, "40 notes -> 32 voices (stealing)");
+        check (a.finite, "32-voice render is finite");
+    }
+    // --- Pickup bark: harmonics up on EP, no effect on marimba ---
+    {
+        double harm[2] = { 0, 0 };
+        for (int i = 0; i < 2; ++i)
+        {
+            keisoplug::PluginDSP dsp; dsp.prepare (SR, 512);
+            auto params = baseParams (0); params.noise = 0;
+            params.pickup = i == 0 ? 0.0f : 100.0f;
+            settleDSP (dsp, params);
+            dsp.noteOn (60, 1.0f, params);
+            auto a = renderDSP (dsp, params, 0.5);
+            const double fund = goertzel (a.l, 0.02, 0.4, 261.63);
+            double h = 0;
+            for (int k = 2; k <= 10; ++k)
+            { const double g = goertzel (a.l, 0.02, 0.4, 261.63 * k); h += g * g; }
+            harm[i] = h / std::max (1.0e-12, fund * fund);
+        }
+        info ("harmonic ratio pickup 0", harm[0]); info ("harmonic ratio pickup 100", harm[1]);
+        check (harm[1] > harm[0] * 1.5, "pickup bark adds harmonics (tine)");
+        double rmsM[2] = { 0, 0 };
+        for (int i = 0; i < 2; ++i)
+        {
+            keisoplug::PluginDSP dsp; dsp.prepare (SR, 512);
+            auto params = baseParams (2); params.noise = 0;
+            params.pickup = i == 0 ? 0.0f : 100.0f;
+            settleDSP (dsp, params);
+            dsp.noteOn (60, 1.0f, params);
+            auto a = renderDSP (dsp, params, 0.5);
+            rmsM[i] = rmsRange (a.l, 0.0, 0.5);
+        }
+        check (std::abs (rmsM[0] - rmsM[1]) < 1.0e-6, "pickup has no effect on marimba");
+    }
+    // --- Decay / Damping / Body / Noise / Vel Sens directions ---
+    {
+        auto tailRms = [] (keisoplug::ModalParams params, int model)
+        {
+            keisoplug::PluginDSP dsp; dsp.prepare (SR, 512);
+            params.model = model; params.noise = 0; params.pickup = 0;
+            settleDSP (dsp, params);
+            dsp.noteOn (60, 0.85f, params);
+            auto a = renderDSP (dsp, params, 1.4);
+            return rmsRange (a.l, 0.9, 1.3);
+        };
+        auto pShort = baseParams (2); pShort.decayPct = 25;
+        auto pLong = baseParams (2); pLong.decayPct = 200;
+        check (tailRms (pLong, 2) > tailRms (pShort, 2) * 2.0, "Decay knob stretches the tail");
+
+        double cent[2] = { 0, 0 };
+        for (int i = 0; i < 2; ++i)
+        {
+            keisoplug::PluginDSP dsp; dsp.prepare (SR, 512);
+            auto params = baseParams (6); params.noise = 0;
+            params.damping = i == 0 ? 0.0f : 100.0f;
+            settleDSP (dsp, params);
+            dsp.noteOn (72, 0.85f, params);
+            auto a = renderDSP (dsp, params, 1.2);
+            cent[i] = spectralCentroid (a.l, 0.5, 0.34);
+        }
+        info ("tail centroid damping 0", cent[0]); info ("tail centroid damping 100", cent[1]);
+        check (cent[1] < cent[0] * 0.85, "Damping darkens the tail");
+
+        double fund[2] = { 0, 0 };
+        for (int i = 0; i < 2; ++i)
+        {
+            keisoplug::PluginDSP dsp; dsp.prepare (SR, 512);
+            auto params = baseParams (2); params.noise = 0;
+            params.body = i == 0 ? 0.0f : 100.0f;
+            settleDSP (dsp, params);
+            dsp.noteOn (60, 0.85f, params);
+            auto a = renderDSP (dsp, params, 0.8);
+            fund[i] = goertzel (a.l, 0.1, 0.7, 261.63);
+        }
+        check (fund[1] > fund[0] * 1.15, "Body supports the fundamental");
+
+        double early[2] = { 0, 0 };
+        for (int i = 0; i < 2; ++i)
+        {
+            keisoplug::PluginDSP dsp; dsp.prepare (SR, 512);
+            auto params = baseParams (4);
+            params.noise = i == 0 ? 0.0f : 100.0f;
+            settleDSP (dsp, params);
+            dsp.noteOn (72, 0.85f, params);
+            auto a = renderDSP (dsp, params, 0.2);
+            early[i] = rmsRange (a.l, 0.0, 0.02);
+        }
+        info ("early RMS noise 0", early[0]); info ("early RMS noise 100", early[1]);
+        check (early[1] > early[0] * 1.15, "Noise adds contact attack");
+
+        double soft[2] = { 0, 0 };
+        for (int i = 0; i < 2; ++i)
+        {
+            keisoplug::PluginDSP dsp; dsp.prepare (SR, 512);
+            auto params = baseParams (0); params.noise = 0; params.pickup = 0;
+            params.velSens = i == 0 ? 0.0f : 100.0f;
+            settleDSP (dsp, params);
+            dsp.noteOn (60, 0.2f, params);
+            auto a = renderDSP (dsp, params, 0.5);
+            soft[i] = rmsRange (a.l, 0.0, 0.5);
+        }
+        check (soft[1] < soft[0] * 0.6, "Vel Sens makes soft strikes quieter");
+    }
+    // --- Tremolo depth modulates amplitude ---
+    {
+        double wins[2][10];
+        for (int i = 0; i < 2; ++i)
+        {
+            keisoplug::PluginDSP dsp; dsp.prepare (SR, 512);
+            auto params = baseParams (3); params.noise = 0;
+            params.tremRate = 4.3f; params.tremDepth = i == 0 ? 0.0f : 100.0f;
+            settleDSP (dsp, params);
+            dsp.noteOn (60, 0.85f, params);
+            auto a = renderDSP (dsp, params, 1.2);
+            for (int w = 0; w < 10; ++w) wins[i][w] = rmsRange (a.l, 0.1 + w * 0.1, 0.2 + w * 0.1);
+        }
+        // Divide out the natural decay (identical in both renders);
+        // what remains is the tremolo gain wobble.
+        double mean = 0; double ratio[10];
+        for (int w = 0; w < 10; ++w) { ratio[w] = wins[1][w] / std::max (1.0e-9, wins[0][w]); mean += ratio[w] / 10; }
+        double var = 0; for (double r : ratio) var += (r - mean) * (r - mean) / 10;
+        const double cv = std::sqrt (var) / std::max (1.0e-9, mean);
+        info ("tremolo detrended CV depth 100", cv);
+        check (cv > 0.08, "tremolo depth modulates amplitude");
+    }
+    // --- Width: pitch-based stereo placement ---
+    {
+        auto panRatio = [] (int note, float width)
+        {
+            keisoplug::PluginDSP dsp; dsp.prepare (SR, 512);
+            auto params = baseParams (0); params.noise = 0; params.pickup = 0;
+            params.width = width;
+            settleDSP (dsp, params);
+            dsp.noteOn (note, 0.85f, params);
+            auto a = renderDSP (dsp, params, 0.5);
+            return rmsRange (a.l, 0.0, 0.5) / std::max (1.0e-9, rmsRange (a.r, 0.0, 0.5));
+        };
+        check (panRatio (36, 100.0f) > 1.3, "Width: low note leans left");
+        check (panRatio (84, 100.0f) < 0.77, "Width: high note leans right");
+        const double centre = panRatio (60, 0.0f);
+        check (centre > 0.95 && centre < 1.05, "Width 0 is centred");
+    }
+    // --- Pitch bend +2 semitones ---
+    {
+        keisoplug::PluginDSP dsp; dsp.prepare (SR, 512);
+        auto params = baseParams (0); params.noise = 0; params.pickup = 0;
+        dsp.setPitchBendSemitones (2.0f);
+        settleDSP (dsp, params);
+        dsp.noteOn (60, 0.85f, params);
+        auto a = renderDSP (dsp, params, 0.8);
+        const double atD = goertzel (a.l, 0.1, 0.7, 293.66);
+        const double atC = goertzel (a.l, 0.1, 0.7, 261.63);
+        check (atD > atC * 1.5, "pitch bend +2 st shifts the fundamental");
+    }
+    // --- Parameter extremes stay finite; sample rates ---
+    for (int extreme = 0; extreme < 2; ++extreme)
+    {
+        keisoplug::PluginDSP dsp; dsp.prepare (SR, 512);
+        keisoplug::ModalParams params;
+        params.model = extreme == 0 ? 0 : 7;
+        params.mallet = params.strike = params.noise = params.damping = extreme == 0 ? 0.0f : 100.0f;
+        params.body = params.damper = params.pickup = params.tremDepth = params.width = params.velSens = extreme == 0 ? 0.0f : 100.0f;
+        params.decayPct = extreme == 0 ? 25.0f : 200.0f;
+        params.tremRate = extreme == 0 ? 0.1f : 10.0f;
+        settleDSP (dsp, params);
+        for (int n = 24; n <= 96; n += 12) dsp.noteOn (n, 1.0f, params);
+        auto a = renderDSP (dsp, params, 1.0);
+        info (extreme == 0 ? "peak all-min" : "peak all-max", a.peak);
+        check (a.finite && a.peak < 4.0, extreme == 0 ? "all-min parameters finite" : "all-max parameters finite");
+    }
+    for (double sr : { 44100.0, 96000.0, 192000.0 })
+    {
+        keisoplug::PluginDSP dsp; dsp.prepare (sr, 512);
+        auto params = baseParams (6); params.noise = 0;
+        std::vector<float> l (512), r (512);
+        dsp.noteOn (108, 0.9f, params);
+        bool finite = true; double peak = 0;
+        for (int b = 0; b < 40; ++b)
+        {
+            dsp.render (l.data(), r.data(), 512, params);
+            for (float s : l) { if (! std::isfinite (s)) finite = false; peak = std::max (peak, (double) std::abs (s)); }
+        }
+        check (finite && peak > 0.0,
+               (juce::String ("sample rate ") + juce::String ((int) sr) + " finite, high note sounds").toRawUTF8());
+    }
+    // --- 32-voice CPU load (heaviest model: tubular bell) ---
+    {
+        keisoplug::PluginDSP dsp; dsp.prepare (SR, 512);
+        auto params = baseParams (7);
+        settleDSP (dsp, params);
+        for (int n = 0; n < 32; ++n) dsp.noteOn (36 + n * 2, 0.9f, params);
+        const auto t0 = std::chrono::steady_clock::now();
+        auto a = renderDSP (dsp, params, 2.0);
+        const double elapsed = std::chrono::duration<double> (std::chrono::steady_clock::now() - t0).count();
+        const double pct = elapsed / 2.0 * 100.0;
+        info ("32 voices CPU % of one core (2 s render)", pct);
+        check (a.finite && pct < 50.0, "32-voice CPU load is modest");
+    }
+    // --- Every factory preset sets every parameter except Output ---
+    {
+        P p; p.prepareToPlay (SR, 512);
+        std::unique_ptr<juce::AudioProcessorEditor> ed (p.createEditor());
+        auto* editor = static_cast<ReviModalAudioProcessorEditor*> (ed.get());
+        settle (p);
+        const int expectedModel[14] = { 0,0,0,0,1,1,2,2,3,4,5,6,7,6 };
+        const char* ids[] = { P::malletParameterID, P::strikeParameterID, P::noiseParameterID,
+                              P::decayParameterID, P::dampingParameterID, P::bodyParameterID,
+                              P::damperParameterID, P::pickupParameterID, P::tremRateParameterID,
+                              P::tremDepthParameterID, P::widthParameterID, P::velSensParameterID };
+        const float sentinels[] = { 3, 97, 91, 37, 3, 97, 3, 97, 9.7f, 37, 3, 3 };
+        bool allOk = true;
+        for (int i = 0; i < 14; ++i)
+        {
+            for (int k = 0; k < 12; ++k) setParam (p, ids[k], sentinels[k]);
+            setParam (p, P::modelParameterID, (float) ((expectedModel[i] + 3) % 8));
+            setParam (p, P::outputParameterID, -5.0f);
+            editor->applyPresetMenuChoice (i + 1);
+            settle (p);
+            if ((int) getParam (p, P::modelParameterID) != expectedModel[i]) allOk = false;
+            for (int k = 0; k < 12; ++k)
+                if (std::abs (getParam (p, ids[k]) - sentinels[k]) < 0.01f) allOk = false;
+            if (std::abs (getParam (p, P::outputParameterID) + 5.0f) > 0.01f) allOk = false;
+        }
+        check (allOk, "all 14 presets set every parameter (Output untouched)");
+    }
+    // --- Editor sequences: preset re-selection, menu open/dismiss ---
+    {
+        P p; p.prepareToPlay (SR, 512);
+        std::unique_ptr<juce::AudioProcessorEditor> ed (p.createEditor());
+        auto* editor = static_cast<ReviModalAudioProcessorEditor*> (ed.get());
+        settle (p);
+        editor->applyPresetMenuChoice (3);   // 003 Bark Tine (Mallet 78)
+        settle (p);
+        check (std::abs (getParam (p, P::malletParameterID) - 78.0f) < 0.05f,
+               "editor: menu choice applies Bark Tine");
+        setParam (p, P::malletParameterID, 11.0f);   // user edit afterwards
+        editor->applyPresetMenuChoice (3);   // re-select the SAME preset
+        settle (p);
+        check (std::abs (getParam (p, P::malletParameterID) - 78.0f) < 0.05f,
+               "editor: re-selecting the current preset re-applies it");
+        setParam (p, P::malletParameterID, 11.0f);
+        editor->applyPresetMenuChoice (1);   // a different preset
+        settle (p);
+        check (std::abs (getParam (p, P::malletParameterID) - 50.0f) < 0.05f,
+               "editor: choosing a different preset applies it");
+    }
+    {
+        P p; p.prepareToPlay (SR, 512);
+        std::unique_ptr<juce::AudioProcessorEditor> ed (p.createEditor());
+        auto* editor = static_cast<ReviModalAudioProcessorEditor*> (ed.get());
+        settle (p);
+        juce::PopupMenu capturedMenu;
+        std::function<void (int)> capturedCallback;
+        int presenterCalls = 0;
+        editor->setPresetMenuPresenter ([&] (juce::PopupMenu menu, std::function<void (int)> cb)
+        { ++presenterCalls; capturedMenu = menu; capturedCallback = cb; });
+        editor->openPresetMenu();
+        editor->openPresetMenu();
+        editor->openPresetMenu();
+        check (presenterCalls == 3 && editor->getPresetMenuOpenCount() == 3,
+               "editor: preset menu opens on every trigger (3 of 3)");
+        bool anyTicked = false, tickedIsCurrent = false;
+        for (juce::PopupMenu::MenuItemIterator it (capturedMenu, true); it.next();)
+            if (it.getItem().isTicked) { anyTicked = true; tickedIsCurrent = it.getItem().itemID == 1; }
+        check (anyTicked && tickedIsCurrent, "editor: menu ticks the current preset (001)");
+        capturedCallback (3);
+        settle (p);
+        check (std::abs (getParam (p, P::malletParameterID) - 78.0f) < 0.05f,
+               "editor: menu callback applies Bark Tine");
+        setParam (p, P::malletParameterID, 11.0f);
+        editor->openPresetMenu();
+        capturedCallback (3);   // re-select via the menu
+        settle (p);
+        check (std::abs (getParam (p, P::malletParameterID) - 78.0f) < 0.05f,
+               "editor: re-selecting via the menu re-applies it");
+        const auto snapBeforeDismiss = p.captureParameterSnapshot();
+        editor->openPresetMenu();
+        capturedCallback (0);   // dismissed without choosing
+        settle (p);
+        check (p.captureParameterSnapshot() == snapBeforeDismiss,
+               "editor: dismissing the menu changes nothing");
+        check (editor->getPresetMenuOpenCount() == 5,
+               "editor: menu open count keeps rising - no latch");
+    }
+    // --- Program change: factory and user presets ---
+    {
+        P p; p.prepareToPlay (SR, 512);
+        settle (p);
+        juce::MidiBuffer pc;
+        pc.addEvent (juce::MidiMessage::programChange (1, 2), 0);   // 003 Bark Tine
+        renderProc (p, 0.05, pc);
+        check ((int) getParam (p, P::presetParameterID) == 2
+               && std::abs (getParam (p, P::malletParameterID) - 78.0f) < 0.05f,
+               "program change PC2 applies factory preset 003");
+        const juce::String name = "ReviModal Self Test";
+        keisoplug::deleteUserPreset (name);
+        setParam (p, P::malletParameterID, 44.0f);
+        p.saveUserPreset (name);
+        const int idx = p.getUserPresetNames().indexOf (name);
+        setParam (p, P::malletParameterID, 9.0f);
+        juce::MidiBuffer pcUser;
+        pcUser.addEvent (juce::MidiMessage::programChange (1, 14 + idx), 0);
+        renderProc (p, 0.05, pcUser);
+        check (idx >= 0 && std::abs (getParam (p, P::malletParameterID) - 44.0f) < 0.05f,
+               "program change PC14+ applies user preset");
+        p.deleteUserPreset (name);
+    }
+    // --- PANIC stops everything ---
+    {
+        P p; p.prepareToPlay (SR, 512);
+        juce::MidiBuffer midi;
+        midi.addEvent (juce::MidiMessage::noteOn (1, 48, (juce::uint8) 120), 0);
+        midi.addEvent (juce::MidiMessage::noteOn (1, 55, (juce::uint8) 120), 0);
+        midi.addEvent (juce::MidiMessage::noteOn (1, 60, (juce::uint8) 120), 0);
+        renderProc (p, 0.3, midi);
+        p.panic();
+        auto a = renderProc (p, 0.3);
+        check (rmsRange (a.l, 0.1, 0.3) < 1.0e-3 && p.getActiveVoiceCount() == 0,
+               "PANIC stops all voices");
+    }
+    std::printf ("%d checks, %d failures\n", checks, failures);
+    std::printf (failures == 0 ? "ALL CHECKS PASSED\n" : "SOME CHECKS FAILED\n");
+    return failures == 0 ? 0 : 1;
+}
