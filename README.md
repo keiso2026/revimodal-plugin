@@ -15,7 +15,8 @@ non-linearity for the electric piano models. No samples.
   tremolo, pitch-based stereo Width, Vel Sens, PANIC button
 - 40 factory presets in category submenus, user preset save/delete
   ("User: <name>"), A/B comparison with A->B copy (persisted in the
-  DAW project)
+  DAW project); the preset name gains a " *" suffix while the
+  settings differ from the loaded preset
 
 Factory presets (40, category submenus in the preset menu;
 program change PC0-39 in this order, user presets PC40+):
@@ -43,7 +44,7 @@ Formats: VST3 / AU / Standalone (JUCE 8.0.10).
 Minimum macOS: Intel 10.13 or later / Apple Silicon 11 or later
 (deployment target 10.13, verified with vtool after a Mac build).
 
-Status: v1.0.1 source implemented, Mac build pending a separate instruction (v1.0.0 was built and confirmed in a DAW). See SPEC.md and PROGRESS.md.
+Status: v1.0.2 source implemented, Mac build pending a separate instruction (v1.0.0 was built and confirmed in a DAW; v1.0.1 was built). See SPEC.md and PROGRESS.md.
 
 ## 手順
 
@@ -112,6 +113,30 @@ done
 3. MIDIキーボードで発音すること、モデル切替ボタン8種、強弱（ベロシティ）で明るさが変わること、サスティンペダル、ピッチベンド、プリセット切替と再選択、A/B比較、PANICボタンを確認してください
 
 ## Changelog
+
+### v1.0.2
+
+- Modified-preset indicator: while the current settings differ
+  from the loaded preset, the preset name is shown with " *"
+  appended (e.g. "001: Stage *"). Editing a parameter marks it,
+  returning it to the preset value clears it, and Output-only
+  edits never mark it (Output is outside presets). Works for
+  user presets too ("User: <name> *").
+- Low-register voicing: below C4 the excitation corner follows
+  the pitch down (high modes are excited relatively less), high
+  modes keep short decay times instead of ringing on, and a
+  slightly detuned fundamental partner adds a slow beat. The
+  fundamental itself tapers below a per-model start note -
+  gently for the electric pianos, strongly for the small
+  instruments (kalimba, music box, glockenspiel) below their
+  real range - and a gentle 25 Hz output high-pass removes
+  subsonic wobble. C4 and above are unchanged. A second
+  listening pass (including an outside second opinion)
+  found the 50-100 Hz tail still dragging, so the tapers
+  were strengthened further, a per-voice model high-pass
+  was added (35 Hz electric pianos up to 110-120 Hz for
+  glockenspiel / music box), and the electric pianos' low
+  fundamental sustain settles sooner.
 
 ### v1.0.1
 
