@@ -75,5 +75,35 @@
     モデルゲインを下げて約0.99に。
 - 公開テキストにご主人様の実名を書かない（2026-12-29決定）。
   アップロード対象ファイル全体で実名 grep 0件を確認済み。
-- 残り：GitHub 反映と Mac ビルドはご主人様の別途指示待ち。
-  DAW 確認も未実施。
+- GitHub 反映済み（keiso2026/revimodal-plugin、Public、14ファイル）。
+  Mac ビルドは Actions 実行 #1 がランナー確保失敗2回ののち、
+  2026-12-29 朝の3回目の試行で成功。成果物 ReviModal-macOS
+  （12.5 MB、VST3／AU 入り、Info.plist 1.0.0）、最低 macOS 実測は
+  Intel 10.13／Apple Silicon 11.0。
+- ご主人様が DAW 動作確認し「結構気に入りました」（2026-12-29）。
+
+## 2026-12-29 v1.0.1 修正
+
+- プリセットメニューをサブメニュー階層形式に（カテゴリー：
+  E.Piano／Marimba／Vibraphone／Kalimba／Music Box／
+  Glockenspiel／Tubular Bell／User Presets。Save／Delete は
+  トップ階層）。現在プリセットのチェック、再選択で再適用、
+  メニューを繰り返し開ける、キャンセルで無変更は維持。
+  モデルボタンの名前（TINE／REED等）は変更なし。
+- ファクトリープリセットを14種→40種に増量し、番号はメニュー順に
+  振り直し（プログラムチェンジ PC0〜39＝ファクトリー、
+  PC40以降＝ユーザー。仕様フィックス前なので可とご主人様が明示）。
+  E.Piano 内は Stage（タイン系）／Vintage（リード系）命名で
+  「E.Piano」は付けない。型番だけの拝借（Stage 73、Stage Mark I、
+  Suitcase 73、Grand CP、DX Bell、Vintage W200／W140）は
+  ご主人様の明示指示で可。商品名は商標配慮で連想名に
+  （Sticky Reed／Funk Clav／Bright Harpsi）。
+  一覧：E.Piano 001〜021、Marimba 022〜025、Vibraphone 026〜028、
+  Kalimba 029〜031、Music Box 032〜034、Glockenspiel 035〜037、
+  Tubular Bell 038〜040（詳細は SPEC.md 5節）。
+- Noise 値は全40種とも v1.0.0 の半分水準（6〜18。旧プリセット由来は
+  正確に半分）。Noise 初期値も 25→12.5（001 Stage の値）。範囲と
+  DSP の効き方は不変。理由：ざらつきが強く、リバーブをかけると
+  ノイジーなところが目立つため（ご主人様の指摘）。
+- バージョン 1.0.1。Linux ローカル確認（ビルド・テスト・UIキャプチャ）
+  まで実施。Mac ビルドと GitHub 反映は別途指示待ち。

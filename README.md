@@ -9,19 +9,41 @@ non-linearity for the electric piano models. No samples.
 
 - 8 models, 32 voices, sample-accurate MIDI (sustain pedal CC64,
   mod wheel CC1 adds to tremolo depth, pitch bend +/-2 semitones,
-  program change PC0-13 factory / PC14+ user presets)
+  program change PC0-39 factory / PC40+ user presets)
 - Mallet / Strike / Noise excitation, Decay / Damping / Body /
   Damper resonator controls, Pickup bark (electric piano models),
   tremolo, pitch-based stereo Width, Vel Sens, PANIC button
-- 14 factory presets, user preset save/delete
+- 40 factory presets in category submenus, user preset save/delete
   ("User: <name>"), A/B comparison with A->B copy (persisted in the
   DAW project)
+
+Factory presets (40, category submenus in the preset menu;
+program change PC0-39 in this order, user presets PC40+):
+
+- E.Piano: 001 Stage / 002 Soft Stage / 003 Bark Stage /
+  004 Tremolo Stage / 005 Stage 73 / 006 Stage Mark I /
+  007 Bell Stage / 008 Mellow Stage / 009 Suitcase 73 /
+  010 Grand CP / 011 DX Bell / 012 Vintage / 013 Warm Vintage /
+  014 Vintage W200 / 015 Vintage W200 Tremolo / 016 Vintage W140 /
+  017 Growl Vintage / 018 Soft Vintage / 019 Sticky Reed /
+  020 Funk Clav / 021 Bright Harpsi
+- Marimba: 022 Marimba / 023 Soft Marimba / 024 Bright Marimba /
+  025 Deep Marimba
+- Vibraphone: 026 Vibraphone / 027 Slow Motor Vibraphone /
+  028 Dry Vibraphone
+- Kalimba: 029 Kalimba / 030 Soft Kalimba / 031 Bright Kalimba
+- Music Box: 032 Music Box / 033 Old Music Box /
+  034 Crystal Music Box
+- Glockenspiel: 035 Glockenspiel / 036 Dark Bars /
+  037 Bright Glockenspiel
+- Tubular Bell: 038 Tubular Bell / 039 Deep Tubular Bell /
+  040 Bright Tubular Bell
 
 Formats: VST3 / AU / Standalone (JUCE 8.0.10).
 Minimum macOS: Intel 10.13 or later / Apple Silicon 11 or later
 (deployment target 10.13, verified with vtool after a Mac build).
 
-Status: v1.0.0 source implemented, Mac build not yet run. See SPEC.md and PROGRESS.md.
+Status: v1.0.1 source implemented, Mac build pending a separate instruction (v1.0.0 was built and confirmed in a DAW). See SPEC.md and PROGRESS.md.
 
 ## 手順
 
@@ -90,6 +112,23 @@ done
 3. MIDIキーボードで発音すること、モデル切替ボタン8種、強弱（ベロシティ）で明るさが変わること、サスティンペダル、ピッチベンド、プリセット切替と再選択、A/B比較、PANICボタンを確認してください
 
 ## Changelog
+
+### v1.0.1
+
+- Preset menu is now a category submenu hierarchy (E.Piano /
+  Marimba / Vibraphone / Kalimba / Music Box / Glockenspiel /
+  Tubular Bell / User Presets), with Save/Delete at the top level.
+- Factory presets expanded from 14 to 40 and renumbered in menu
+  order (program change PC0-39, user presets PC40+). The electric
+  piano presets use Stage (tine model) / Vintage (reed model)
+  naming, including type-number-inspired variants (Stage 73,
+  Suitcase 73, Grand CP, DX Bell, Vintage W200 / W140) and
+  character presets (Sticky Reed, Funk Clav, Bright Harpsi).
+- Noise values in every factory preset are at half the v1.0.0
+  level (and the Noise parameter default is 25 -> 12.5): the
+  contact noise was too grainy, especially into a reverb. The
+  Noise range and DSP behaviour are unchanged, so raising the
+  knob by hand works as before.
 
 ### v1.0.0
 

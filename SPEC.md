@@ -1,8 +1,9 @@
 # ReviModal 仕様書 v0.1
 
 状態：2026-12-28にご主人様が決定ポイント6点すべておすすめ通りで承認。
-ソース実装完了・未ビルド（Linuxローカル検証済み）。Macビルドは、
-別途指示があるまで行わない。
+v1.0.0はMacビルド成功・ご主人様のDAW動作確認済み。v1.0.1修正
+（下記5節）はソース実装・Linuxローカル検証済みで、Macビルドと
+GitHub反映は別途指示があるまで行わない。
 日付：2026-12-28
 
 ## 1. 基本情報
@@ -144,30 +145,63 @@ v1.0に入れないもの：共鳴（シンパセティック）、モーダル�
 
 ## 5. プリセット
 
-ファクトリープリセット14種（v1.0から10種以上が共通ルール）。
+ファクトリープリセット40種（v1.0.1で14種から増量）。
 各プリセットは Output を除く全パラメーター（Model含む）を毎回設定する。
-表示は「001: Tine Piano」形式の番号付き。起動時デフォルトは001。
-プログラムチェンジは PC0〜13＝ファクトリープリセット、
-PC14以降＝ユーザープリセット。
+表示は「001: Stage」形式の番号付き。起動時デフォルトは001。
+番号はメニューの並び順（v1.0.1で振り直し。仕様フィックス前のため
+ご主人様が明示的に許可）。プログラムチェンジは PC0〜39＝
+ファクトリープリセット、PC40以降＝ユーザープリセット。
+プリセットメニューはカテゴリーのサブメニュー階層で表示する
+（E.Piano／Marimba／Vibraphone／Kalimba／Music Box／
+Glockenspiel／Tubular Bell／User Presets。Save／Delete は
+トップ階層）。モデルボタンの名前（TINE／REED等）は変更しない。
+E.Piano カテゴリー内はプリセット名に「E.Piano」を付けず、
+Stage＝タイン系（モデル0）、Vintage＝リード系（モデル1）とし、
+型番だけの拝借（73、Mark I、CP、DX、W200、W140）は可、
+ブランド名・商品名は使わない（連想名で代替）。
+ファクトリープリセット全40種の Noise 値は v1.0.0 の半分水準
+（6〜18。v1.0.1。接触ノイズのざらつきが強く、リバーブで
+ノイジーさが目立ったため）。Noise の初期値も 25→12.5
+（001 Stage の値）。パラメーター範囲とDSP側の効き方は不変。
 
-1. Tine Piano - 標準のタイン式エレピ
-2. Soft Tine - 柔らかいハンマー、バーク控えめ
-3. Bark Tine - 硬いハンマー、Pickup強め
-4. Tremolo Tine - ステレオトレモロ付き
-5. Reed Piano - 標準のリード式エレピ
-6. Warm Reed - 丸いリード、トレモロ弱め
-7. Marimba - 標準のマリンバ
-8. Soft Marimba - 柔らかいマレット、短めの減衰
-9. Vibraphone - トレモロ付きヴィブラフォン
-10. Kalimba - 標準のカリンバ
-11. Music Box - オルゴール
-12. Glockenspiel - グロッケン
-13. Tubular Bell - チューブラーベル
-14. Dark Bars - 暗い尾のバー系（Damping強め）
+E.Piano（001〜021）:
+1. Stage - 標準のステージ系エレピ（タイン式）
+2. Soft Stage - 柔らかいハンマー、バーク控えめ
+3. Bark Stage - 硬いハンマー、Pickup強め
+4. Tremolo Stage - ステレオトレモロ付き
+5. Stage 73 - ステージ系定番イメージ、少し明るくベル強め
+6. Stage Mark I - 初期型イメージ、まろやかでDampingやや高め
+7. Bell Stage - ベルのアタック強調
+8. Mellow Stage - 柔らかく丸い
+9. Suitcase 73 - ステレオトレモロ付き、少し温かい
+10. Grand CP - エレクトリックグランド寄り、明るく減衰長め
+11. DX Bell - FMエレピ寄り、ベルのアタック強めでクリーン
+12. Vintage - 標準のリード式エレピ
+13. Warm Vintage - 丸いリード、トレモロ弱め
+14. Vintage W200 - 唸りとバーク強め
+15. Vintage W200 Tremolo - 014＋トレモロ
+16. Vintage W140 - 初期型イメージ、温かくトレモロ付き
+17. Growl Vintage - 唸り最大（Pickup最大寄り）
+18. Soft Vintage - 柔らかいリード系
+19. Sticky Reed - 粘るような柔らかい減衰、Decay短め
+20. Funk Clav - 短く鋭いファンク向け
+21. Bright Harpsi - ハープシコード寄りの明るさ
+
+Marimba（022〜025）: Marimba／Soft Marimba／Bright Marimba／
+Deep Marimba
+Vibraphone（026〜028）: Vibraphone／Slow Motor Vibraphone／
+Dry Vibraphone
+Kalimba（029〜031）: Kalimba／Soft Kalimba／Bright Kalimba
+Music Box（032〜034）: Music Box／Old Music Box（減衰短めで
+古びた感じ）／Crystal Music Box
+Glockenspiel（035〜037）: Glockenspiel／Dark Bars（暗い尾、
+Damping強め）／Bright Glockenspiel
+Tubular Bell（038〜040）: Tubular Bell／Deep Tubular Bell／
+Bright Tubular Bell
 
 標準装備（テンプレート既存。再実装しない）：
-- ユーザープリセット：名前を付けて保存し、同じプリセットメニュー内に
-  区切り線の下へ「User: 名前」として表示。保存／削除つき。
+- ユーザープリセット：名前を付けて保存し、プリセットメニューの
+  User Presets サブメニュー内に「User: 名前」として表示。保存／削除つき。
   ユーザーのアプリケーションデータフォルダ内
   keiso/ReviModal/User Presets に1プリセット1JSONで保存。
   オーディオスレッドでファイルIOをしない。
@@ -224,7 +258,7 @@ PC14以降＝ユーザープリセット。
 - [x] ONチェックボックス／バイパスを外す（楽器プラグイン）
 - [x] GUIタイトルはプラグイン名のみ、バージョン表示は右下隅で
       プロジェクトのバージョン定義から取得 - テンプレート
-- [x] ファクトリープリセット10種以上（本仕様では14種）
+- [x] ファクトリープリセット10種以上（本仕様では40種）
 - [x] AGPLv3 LICENSE＋READMEのライセンス節
 - [x] README手順1〜5、コピー＆ペースト可能な実パス入りxattrコマンド
 - [x] 最低macOS 10.13をCMakeLists（project()の前）とワークフローの
