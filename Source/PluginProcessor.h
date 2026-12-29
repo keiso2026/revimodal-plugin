@@ -74,7 +74,7 @@ public:
     static constexpr const char* tremDepthParameterID = "tremDepth";
     static constexpr const char* widthParameterID   = "width";
     static constexpr const char* velSensParameterID = "velSens";
-    static constexpr int numFactoryPresets = 14;
+    static constexpr int numFactoryPresets = 40;
 private:
     void applyPresetIfChanged();
     void applyFactoryPreset (int index);
@@ -106,7 +106,7 @@ private:
     std::atomic<bool> panicRequested { false };
     keisoplug::ParameterSnapshot abSlotA, abSlotB; int activeABSlot = 0;
     // User preset snapshots cached on the message thread so that
-    // program changes (PC14+) never do file IO on the audio thread.
+    // program changes (PC40+) never do file IO on the audio thread.
     std::vector<std::pair<juce::String, keisoplug::ParameterSnapshot>> userPresetCache;
     double currentSampleRate = 44100.0;
     keisoplug::PluginDSP dsp;

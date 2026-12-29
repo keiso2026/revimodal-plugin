@@ -163,14 +163,37 @@ void ReviModalAudioProcessorEditor::openPresetMenu()
     // it runs on every click, indefinitely.
     juce::PopupMenu menu;
     const int currentId = currentPresetMenuId();
-    for (int i = 0; i < factoryPresetNames.size(); ++i)
-        menu.addItem (i + 1, factoryPresetNames[i], true, currentId == i + 1);
+    // Factory presets in category submenus (v1.0.1). Preset
+    // numbering follows the menu order, so item ids are preset
+    // index + 1 and program change PC0-39 matches; user presets
+    // get their own submenu, Save/Delete stay at the top level.
+    struct PresetCategory { const char* name; int first; int count; };
+    static const PresetCategory categories[] = {
+        { "E.Piano",       0,  21 },
+        { "Marimba",       21, 4 },
+        { "Vibraphone",    25, 3 },
+        { "Kalimba",       28, 3 },
+        { "Music Box",     31, 3 },
+        { "Glockenspiel",  34, 3 },
+        { "Tubular Bell",  37, 3 },
+    };
+    for (const auto& category : categories)
+    {
+        juce::PopupMenu sub;
+        for (int k = 0; k < category.count; ++k)
+        {
+            const int i = category.first + k;
+            if (i < factoryPresetNames.size())
+                sub.addItem (i + 1, factoryPresetNames[i], true, currentId == i + 1);
+        }
+        menu.addSubMenu (category.name, sub);
+    }
     if (! userPresetNames.isEmpty())
     {
-        menu.addSeparator();
-        menu.addSectionHeader ("User Presets");
+        juce::PopupMenu sub;
         for (int i = 0; i < userPresetNames.size(); ++i)
-            menu.addItem (userPresetIdBase + i, "User: " + userPresetNames[i], true, currentId == userPresetIdBase + i);
+            sub.addItem (userPresetIdBase + i, "User: " + userPresetNames[i], true, currentId == userPresetIdBase + i);
+        menu.addSubMenu ("User Presets", sub);
     }
     menu.addSeparator();
     menu.addItem (saveActionId, "Save Current as User Preset...");

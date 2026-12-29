@@ -43,7 +43,7 @@ juce::AudioProcessorValueTreeState::ParameterLayout ReviModalAudioProcessor::cre
    "Tine Piano","Reed Piano","Marimba","Vibraphone","Kalimba","Music Box","Glockenspiel","Tubular Bell"},0));
  addPct(malletParameterID,"Mallet",50.0f);
  addPct(strikeParameterID,"Strike",30.0f);
- addPct(noiseParameterID,"Noise",25.0f);
+ addPct(noiseParameterID,"Noise",12.5f);
  layout.add(std::make_unique<juce::AudioParameterFloat>(juce::ParameterID{decayParameterID,1},"Decay",juce::NormalisableRange<float>(25.0f,200.0f,1.0f),100.0f,pct));
  addPct(dampingParameterID,"Damping",50.0f);
  addPct(bodyParameterID,"Body",50.0f);
@@ -60,10 +60,16 @@ juce::AudioProcessorValueTreeState::ParameterLayout ReviModalAudioProcessor::cre
  // Factory preset selector. The editor reads these names back from
  // this parameter, so this list is the single source of truth.
  layout.add(std::make_unique<juce::AudioParameterChoice>(juce::ParameterID{presetParameterID,1},"Preset",juce::StringArray{
-   "001: Tine Piano","002: Soft Tine","003: Bark Tine","004: Tremolo Tine",
-   "005: Reed Piano","006: Warm Reed","007: Marimba","008: Soft Marimba",
-   "009: Vibraphone","010: Kalimba","011: Music Box","012: Glockenspiel",
-   "013: Tubular Bell","014: Dark Bars"
+   "001: Stage", "002: Soft Stage", "003: Bark Stage", "004: Tremolo Stage",
+   "005: Stage 73", "006: Stage Mark I", "007: Bell Stage", "008: Mellow Stage",
+   "009: Suitcase 73", "010: Grand CP", "011: DX Bell", "012: Vintage",
+   "013: Warm Vintage", "014: Vintage W200", "015: Vintage W200 Tremolo", "016: Vintage W140",
+   "017: Growl Vintage", "018: Soft Vintage", "019: Sticky Reed", "020: Funk Clav",
+   "021: Bright Harpsi", "022: Marimba", "023: Soft Marimba", "024: Bright Marimba",
+   "025: Deep Marimba", "026: Vibraphone", "027: Slow Motor Vibraphone", "028: Dry Vibraphone",
+   "029: Kalimba", "030: Soft Kalimba", "031: Bright Kalimba", "032: Music Box",
+   "033: Old Music Box", "034: Crystal Music Box", "035: Glockenspiel", "036: Dark Bars",
+   "037: Bright Glockenspiel", "038: Tubular Bell", "039: Deep Tubular Bell", "040: Bright Tubular Bell",
  },0));
  return layout;
 }
@@ -118,21 +124,52 @@ void ReviModalAudioProcessor::applyFactoryPreset(int index)
  // Every preset sets ALL parameters except Output (SPEC.md
  // section 5), Model included.
  struct P{float model,mallet,strike,noise,decay,damping,body,damper,pickup,tremRate,tremDepth,width,velSens;};
+ // 40 factory presets in menu order (v1.0.1): program
+ // change PC0-39 follows this order, user presets PC40+.
+ // Stage = tine model, Vintage = reed model. Noise values
+ // are at the halved v1.0.1 level (contact noise was too
+ // grainy, especially into a reverb); range/DSP unchanged.
  static const P presets[numFactoryPresets]={
-  {0,50,30,25,100,50,50,60,40,4.5f,0,50,70},    // 001 Tine Piano
-  {0,25,35,18,110,55,55,60,20,4.5f,0,45,75},    // 002 Soft Tine
-  {0,78,25,35,95,42,45,65,85,4.5f,0,55,80},     // 003 Bark Tine
-  {0,52,30,22,115,50,52,60,45,3.8f,55,70,70},   // 004 Tremolo Tine
-  {1,55,30,28,100,48,45,62,50,4.5f,0,50,72},    // 005 Reed Piano
-  {1,32,38,18,110,60,58,60,28,3.5f,25,55,75},   // 006 Warm Reed
-  {2,48,28,22,100,50,55,45,40,4.5f,0,55,72},    // 007 Marimba
-  {2,22,35,14,80,58,60,45,40,4.5f,0,50,78},     // 008 Soft Marimba
-  {3,45,30,16,120,45,58,70,40,4.2f,45,55,70},   // 009 Vibraphone
-  {4,55,40,35,100,50,45,65,40,4.5f,0,60,75},    // 010 Kalimba
-  {5,60,45,20,115,42,40,20,40,4.5f,0,65,65},    // 011 Music Box
-  {6,70,35,30,100,40,35,25,40,4.5f,0,60,70},    // 012 Glockenspiel
-  {7,58,30,24,130,45,50,70,40,4.5f,0,55,72},    // 013 Tubular Bell
-  {6,28,25,12,90,85,45,30,40,4.5f,0,50,72},     // 014 Dark Bars
+  {0,50,30,12.5f,100,50,50,60,40,4.5f,0,50,70},    // 001 Stage
+  {0,25,35,9,110,55,55,60,20,4.5f,0,45,75},    // 002 Soft Stage
+  {0,78,25,17.5f,95,42,45,65,85,4.5f,0,55,80},    // 003 Bark Stage
+  {0,52,30,11,115,50,52,60,45,3.8f,55,70,70},    // 004 Tremolo Stage
+  {0,58,28,12.5f,105,46,48,62,50,4.5f,0,52,72},    // 005 Stage 73
+  {0,42,34,10,108,58,56,66,26,4.5f,0,46,72},    // 006 Stage Mark I
+  {0,82,22,15,100,40,42,58,65,4.5f,0,58,78},    // 007 Bell Stage
+  {0,20,38,8,112,64,58,62,18,4.5f,0,44,76},    // 008 Mellow Stage
+  {0,52,30,11,112,48,54,60,44,4.2f,68,78,70},    // 009 Suitcase 73
+  {0,62,26,10,130,38,30,55,22,4.5f,0,56,74},    // 010 Grand CP
+  {0,76,24,9,92,44,36,50,16,4.5f,0,60,80},    // 011 DX Bell
+  {1,55,30,14,100,48,45,62,50,4.5f,0,50,72},    // 012 Vintage
+  {1,32,38,9,110,60,58,60,28,3.5f,25,55,75},    // 013 Warm Vintage
+  {1,68,27,16,96,44,42,64,78,4.5f,0,54,78},    // 014 Vintage W200
+  {1,68,27,16,100,44,42,64,74,5.2f,58,62,78},    // 015 Vintage W200 Tremolo
+  {1,48,32,12,104,52,52,62,48,4.8f,52,58,72},    // 016 Vintage W140
+  {1,80,24,18,92,40,40,66,95,4.5f,0,56,82},    // 017 Growl Vintage
+  {1,26,36,8,108,58,56,60,24,4.5f,0,48,76},    // 018 Soft Vintage
+  {1,24,40,8,72,72,50,70,18,4.5f,0,42,74},    // 019 Sticky Reed
+  {1,84,22,14,58,68,34,86,80,4.5f,0,50,84},    // 020 Funk Clav
+  {0,78,20,12,78,46,32,40,14,4.5f,0,62,78},    // 021 Bright Harpsi
+  {2,48,28,11,100,50,55,45,40,4.5f,0,55,72},    // 022 Marimba
+  {2,22,35,7,80,58,60,45,40,4.5f,0,50,78},    // 023 Soft Marimba
+  {2,72,24,13,96,42,48,45,40,4.5f,0,58,76},    // 024 Bright Marimba
+  {2,34,34,9,128,54,66,48,40,4.5f,0,52,70},    // 025 Deep Marimba
+  {3,45,30,8,120,45,58,70,40,4.2f,45,55,70},    // 026 Vibraphone
+  {3,40,32,7,128,44,60,72,40,2.2f,55,58,70},    // 027 Slow Motor Vibraphone
+  {3,52,28,9,84,56,48,78,40,4.2f,0,48,74},    // 028 Dry Vibraphone
+  {4,55,40,17.5f,100,50,45,65,40,4.5f,0,60,75},    // 029 Kalimba
+  {4,30,44,9,106,58,52,62,40,4.5f,0,54,78},    // 030 Soft Kalimba
+  {4,74,34,15,94,42,40,66,40,4.5f,0,64,76},    // 031 Bright Kalimba
+  {5,60,45,10,115,42,40,20,40,4.5f,0,65,65},    // 032 Music Box
+  {5,38,48,8,76,64,46,24,40,4.5f,0,56,62},    // 033 Old Music Box
+  {5,78,38,11,124,36,34,16,40,4.5f,0,72,68},    // 034 Crystal Music Box
+  {6,70,35,15,100,40,35,25,40,4.5f,0,60,70},    // 035 Glockenspiel
+  {6,28,25,6,90,85,45,30,40,4.5f,0,50,72},    // 036 Dark Bars
+  {6,86,28,14,108,34,30,20,40,4.5f,0,66,72},    // 037 Bright Glockenspiel
+  {7,58,30,12,130,45,50,70,40,4.5f,0,55,72},    // 038 Tubular Bell
+  {7,44,36,9,150,50,60,72,40,4.5f,0,58,68},    // 039 Deep Tubular Bell
+  {7,76,26,13,122,40,44,66,40,4.5f,0,62,74},    // 040 Bright Tubular Bell
  };
  const auto& pr=presets[juce::jlimit(0,numFactoryPresets-1,index)];
  setParameterValue(modelParameterID,pr.model);
@@ -237,7 +274,7 @@ void ReviModalAudioProcessor::processBlock(juce::AudioBuffer<float>& buffer, juc
      const int pc=msg.getProgramChangeNumber();
      if(pc<numFactoryPresets)
      {
-       // PC0..13 = factory presets (SPEC.md section 5).
+       // PC0..39 = factory presets (SPEC.md section 5).
        setParameterValue(presetParameterID,(float)pc);
        lastPreset=pc;
        applyFactoryPreset(pc);
@@ -245,7 +282,7 @@ void ReviModalAudioProcessor::processBlock(juce::AudioBuffer<float>& buffer, juc
      }
      else if(pc-numFactoryPresets<(int)userPresetCache.size())
      {
-       // PC14+ = user presets, from the message-thread cache.
+       // PC40+ = user presets, from the message-thread cache.
        applyParameterSnapshot(userPresetCache[(size_t)(pc-numFactoryPresets)].second);
        params=readModalParams();
      }
