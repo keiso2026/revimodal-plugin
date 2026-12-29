@@ -179,12 +179,12 @@ keisoplug::ModalParams baseParams (int model)
 int main()
 {
     juce::ScopedJuceInitialiser_GUI init;
-    // --- Factory preset count: 14 (SPEC.md section 5) ---
+    // --- Factory preset count: 40 (SPEC.md section 5) ---
     {
         P p;
         int count = 0;
         if (auto* choice = dynamic_cast<juce::AudioParameterChoice*> (p.getValueTreeState().getParameter (P::presetParameterID))) count = choice->choices.size();
-        check (count == 14, "factory presets == 14");
+        check (count == 40, "factory presets == 40");
         check (p.acceptsMidi(), "instrument accepts MIDI");
     }
     // --- Silence without MIDI; a note sounds, finite, bounded ---
@@ -586,14 +586,15 @@ int main()
         std::unique_ptr<juce::AudioProcessorEditor> ed (p.createEditor());
         auto* editor = static_cast<ReviModalAudioProcessorEditor*> (ed.get());
         settle (p);
-        const int expectedModel[14] = { 0,0,0,0,1,1,2,2,3,4,5,6,7,6 };
+        const int expectedModel[40] = { 0,0,0,0,0,0,0,0,0,0,0,1,1,1,1,1,1,1,1,1,0,
+                                        2,2,2,2,3,3,3,4,4,4,5,5,5,6,6,6,7,7,7 };
         const char* ids[] = { P::malletParameterID, P::strikeParameterID, P::noiseParameterID,
                               P::decayParameterID, P::dampingParameterID, P::bodyParameterID,
                               P::damperParameterID, P::pickupParameterID, P::tremRateParameterID,
                               P::tremDepthParameterID, P::widthParameterID, P::velSensParameterID };
         const float sentinels[] = { 3, 97, 91, 37, 3, 97, 3, 97, 9.7f, 37, 3, 3 };
         bool allOk = true;
-        for (int i = 0; i < 14; ++i)
+        for (int i = 0; i < 40; ++i)
         {
             for (int k = 0; k < 12; ++k) setParam (p, ids[k], sentinels[k]);
             setParam (p, P::modelParameterID, (float) ((expectedModel[i] + 3) % 8));
@@ -605,7 +606,20 @@ int main()
                 if (std::abs (getParam (p, ids[k]) - sentinels[k]) < 0.01f) allOk = false;
             if (std::abs (getParam (p, P::outputParameterID) + 5.0f) > 0.01f) allOk = false;
         }
-        check (allOk, "all 14 presets set every parameter (Output untouched)");
+        check (allOk, "all 40 presets set every parameter (Output untouched)");
+        // v1.0.1: every factory preset's Noise is at the halved
+        // level (old presets exactly half their v1.0.0 value, new
+        // ones in the same range): all within 6..18.
+        bool noiseOk = true;
+        for (int i = 0; i < 40; ++i)
+        {
+            editor->applyPresetMenuChoice (i + 1);
+            settle (p);
+            const float n = getParam (p, P::noiseParameterID);
+            if (n < 6.0f - 0.01f || n > 18.0f + 0.01f)
+                noiseOk = false;
+        }
+        check (noiseOk, "all 40 presets have halved-level Noise (6..18, v1.0.1)");
     }
     // --- Editor sequences: preset re-selection, menu open/dismiss ---
     {
@@ -613,10 +627,10 @@ int main()
         std::unique_ptr<juce::AudioProcessorEditor> ed (p.createEditor());
         auto* editor = static_cast<ReviModalAudioProcessorEditor*> (ed.get());
         settle (p);
-        editor->applyPresetMenuChoice (3);   // 003 Bark Tine (Mallet 78)
+        editor->applyPresetMenuChoice (3);   // 003 Bark Stage (Mallet 78)
         settle (p);
         check (std::abs (getParam (p, P::malletParameterID) - 78.0f) < 0.05f,
-               "editor: menu choice applies Bark Tine");
+               "editor: menu choice applies Bark Stage");
         setParam (p, P::malletParameterID, 11.0f);   // user edit afterwards
         editor->applyPresetMenuChoice (3);   // re-select the SAME preset
         settle (p);
@@ -647,10 +661,38 @@ int main()
         for (juce::PopupMenu::MenuItemIterator it (capturedMenu, true); it.next();)
             if (it.getItem().isTicked) { anyTicked = true; tickedIsCurrent = it.getItem().itemID == 1; }
         check (anyTicked && tickedIsCurrent, "editor: menu ticks the current preset (001)");
+        // v1.0.1: factory presets in category submenus, in menu
+        // order (item ids 1..40); Save/Delete at the top level.
+        {
+            juce::StringArray categories;
+            juce::Array<int> factoryIds;
+            bool saveDeleteTop = false;
+            for (juce::PopupMenu::MenuItemIterator it (capturedMenu, false); it.next();)
+            {
+                const auto& item = it.getItem();
+                if (item.subMenu != nullptr)
+                {
+                    categories.add (item.text);
+                    for (juce::PopupMenu::MenuItemIterator sub (*item.subMenu, false); sub.next();)
+                        if (sub.getItem().itemID >= 1 && sub.getItem().itemID <= 40)
+                            factoryIds.add (sub.getItem().itemID);
+                }
+                else if (item.itemID == 9001 || item.itemID == 9002)
+                    saveDeleteTop = true;
+            }
+            const juce::StringArray expectedCategories {
+                "E.Piano", "Marimba", "Vibraphone", "Kalimba",
+                "Music Box", "Glockenspiel", "Tubular Bell" };
+            bool idsOk = factoryIds.size() == 40;
+            for (int i = 0; idsOk && i < 40; ++i)
+                idsOk = factoryIds[i] == i + 1;
+            check (categories == expectedCategories && idsOk && saveDeleteTop,
+                   "editor: menu has category submenus, ids 1..40 in order");
+        }
         capturedCallback (3);
         settle (p);
         check (std::abs (getParam (p, P::malletParameterID) - 78.0f) < 0.05f,
-               "editor: menu callback applies Bark Tine");
+               "editor: menu callback applies Bark Stage");
         setParam (p, P::malletParameterID, 11.0f);
         editor->openPresetMenu();
         capturedCallback (3);   // re-select via the menu
@@ -666,16 +708,28 @@ int main()
         check (editor->getPresetMenuOpenCount() == 5,
                "editor: menu open count keeps rising - no latch");
     }
-    // --- Program change: factory and user presets ---
+    // --- Program change: factory (PC0-39) and user (PC40+) ---
     {
         P p; p.prepareToPlay (SR, 512);
         settle (p);
         juce::MidiBuffer pc;
-        pc.addEvent (juce::MidiMessage::programChange (1, 2), 0);   // 003 Bark Tine
+        pc.addEvent (juce::MidiMessage::programChange (1, 2), 0);   // 003 Bark Stage
         renderProc (p, 0.05, pc);
         check ((int) getParam (p, P::presetParameterID) == 2
                && std::abs (getParam (p, P::malletParameterID) - 78.0f) < 0.05f,
                "program change PC2 applies factory preset 003");
+        juce::MidiBuffer pc0;
+        pc0.addEvent (juce::MidiMessage::programChange (1, 0), 0);   // 001 Stage
+        renderProc (p, 0.05, pc0);
+        check ((int) getParam (p, P::presetParameterID) == 0
+               && std::abs (getParam (p, P::malletParameterID) - 50.0f) < 0.05f,
+               "program change PC0 applies factory preset 001");
+        juce::MidiBuffer pc39;
+        pc39.addEvent (juce::MidiMessage::programChange (1, 39), 0);   // 040 Bright Tubular Bell
+        renderProc (p, 0.05, pc39);
+        check ((int) getParam (p, P::presetParameterID) == 39
+               && (int) getParam (p, P::modelParameterID) == 7,
+               "program change PC39 applies factory preset 040");
         const juce::String name = "ReviModal Self Test";
         keisoplug::deleteUserPreset (name);
         setParam (p, P::malletParameterID, 44.0f);
@@ -683,10 +737,10 @@ int main()
         const int idx = p.getUserPresetNames().indexOf (name);
         setParam (p, P::malletParameterID, 9.0f);
         juce::MidiBuffer pcUser;
-        pcUser.addEvent (juce::MidiMessage::programChange (1, 14 + idx), 0);
+        pcUser.addEvent (juce::MidiMessage::programChange (1, 40 + idx), 0);
         renderProc (p, 0.05, pcUser);
         check (idx >= 0 && std::abs (getParam (p, P::malletParameterID) - 44.0f) < 0.05f,
-               "program change PC14+ applies user preset");
+               "program change PC40+ applies user preset");
         p.deleteUserPreset (name);
     }
     // --- PANIC stops everything ---
