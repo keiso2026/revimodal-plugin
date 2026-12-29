@@ -44,7 +44,7 @@ Formats: VST3 / AU / Standalone (JUCE 8.0.10).
 Minimum macOS: Intel 10.13 or later / Apple Silicon 11 or later
 (deployment target 10.13, verified with vtool after a Mac build).
 
-Status: v1.0.2 source implemented, Mac build pending a separate instruction (v1.0.0 was built and confirmed in a DAW; v1.0.1 was built). See SPEC.md and PROGRESS.md.
+Status: v1.0.4 source implemented, Mac build pending a separate instruction (v1.0.0 and v1.0.2 were built and confirmed in a DAW). See SPEC.md and PROGRESS.md.
 
 ## 手順
 
@@ -113,6 +113,44 @@ done
 3. MIDIキーボードで発音すること、モデル切替ボタン8種、強弱（ベロシティ）で明るさが変わること、サスティンペダル、ピッチベンド、プリセット切替と再選択、A/B比較、PANICボタンを確認してください
 
 ## Changelog
+
+### v1.0.4
+
+- Electric-piano structure rework (chosen by listening
+  comparisons): integer harmonics in the tine/reed mode tables
+  are reduced to about a quarter and the inharmonic cantilever
+  modes carry the attack instead (a strong integer ladder read
+  as a plucked string); the fundamental decay is now two-stage
+  (fast component plus slower tail); the attack rise is an
+  8 ms raised-cosine fade, closer to real hammer contact time
+  than the near-instant rise.
+- PROTOTYPE panel (temporary): four trial controls added in a
+  strip on the right of the window - Contact Level
+  (-40..+6 dB, default -12 dB), Contact Attack (0.1..20 ms,
+  default 8 ms), Tone Level (-12..+6 dB, default 0 dB) and
+  Tone Attack (0.1..20 ms, default 8 ms) - so the strike and
+  the ring can be balanced by ear. These are trial-phase
+  controls and may be removed once the values settle; they are
+  excluded from factory/user presets, A/B snapshots and the
+  preset-modified asterisk, like Output.
+
+### v1.0.3
+
+- Contact sound reworked: the white-noise burst (whose band-pass
+  peak read as a separate pitched ping ahead of the fundamental,
+  a double attack on electric-piano presets) is replaced by a
+  bundle of six short-lived resonances at pitch-unrelated
+  frequencies - the material "tok" of the strike. Frequencies
+  scale with the model (small hard instruments higher), pitch and
+  mallet hardness. The Noise knob still sets the amount, and its
+  level was RMS-matched to the old burst, so preset values keep
+  their meaning. Chosen by a listening comparison of four
+  contact variants.
+- Attack phase: modes now start leaning toward cosine phase
+  (most for the fundamental and body mode, less for high modes),
+  so the fundamental speaks together with the contact instead of
+  swelling a quarter period later. A 0.8 ms raised-cosine fade
+  keeps the onset click-free.
 
 ### v1.0.2
 
