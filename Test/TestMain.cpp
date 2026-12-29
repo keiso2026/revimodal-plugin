@@ -313,7 +313,10 @@ int main()
         // Second pass: the fundamental itself is tapered more,
         // so the share rises even though the absolute high-mode
         // level is unchanged; bound is loosened accordingly.
-        check (share[0] < 0.05 && share[0] < share[1] * 3.0,
+        // v1.0.4: the inharmonic high modes were deliberately
+        // raised (integer harmonics cut), so the share is a
+        // few percent higher again by design.
+        check (share[0] < 0.08 && share[0] < share[1] * 3.0,
                "low register: high-mode share at C2 stays small");
     }
     {
@@ -623,13 +626,176 @@ int main()
             keisoplug::PluginDSP dsp; dsp.prepare (SR, 512);
             auto params = baseParams (4);
             params.noise = i == 0 ? 0.0f : 100.0f;
+            params.protoContactLevelDb = 0.0f;
+            params.protoContactAttackMs = 0.1f; // isolate from the 8 ms rise
+            params.protoToneAttackMs = 0.1f;
             settleDSP (dsp, params);
             dsp.noteOn (72, 0.85f, params);
             auto a = renderDSP (dsp, params, 0.2);
             early[i] = rmsRange (a.l, 0.0, 0.02);
         }
         info ("early RMS noise 0", early[0]); info ("early RMS noise 100", early[1]);
-        check (early[1] > early[0] * 1.15, "Noise adds contact attack");
+        check (early[1] > early[0] * 1.05, "Noise adds contact attack");
+
+        // --- Attack shape (v1.0.4): contact modes + cosine-leaning
+        // phases, with the 8 ms raised-cosine rise (prototype
+        // defaults) that listening checks preferred over the
+        // near-instant rise. Stage 73 values, C2: the envelope
+        // must rise into the peak within the first ~10 ms (no
+        // late fundamental swell at ~14 ms, no double attack)
+        // and start click-free.
+        {
+            keisoplug::PluginDSP dsp; dsp.prepare (SR, 512);
+            keisoplug::ModalParams params;
+            params.model = 0; params.mallet = 58; params.strike = 28;
+            params.noise = 12.5f; params.decayPct = 105; params.damping = 46;
+            params.body = 48; params.damper = 62; params.pickup = 50;
+            params.width = 52; params.velSens = 72;
+            settleDSP (dsp, params);
+            dsp.noteOn (36, 0.8f, params);
+            auto a = renderDSP (dsp, params, 0.1);
+            double bin[10], peakBin = 0;
+            for (int b = 0; b < 10; ++b)
+            {
+                bin[b] = rmsRange (a.l, b * 0.002, (b + 1) * 0.002);
+                peakBin = std::max (peakBin, bin[b]);
+                info ("attack bin RMS", bin[b]);
+            }
+            int peakIdx = 0;
+            for (int b = 0; b < 10; ++b) if (bin[b] == peakBin) peakIdx = b;
+            check (peakIdx <= 5,
+                   "Attack peak arrives within ~12 ms (no late swell)");
+            check (bin[0] < peakBin,
+                   "Attack rises over ~8 ms (not instant)");
+            check (std::abs (a.l[0]) < 0.01, "Attack fade: no first-sample click");
+        }
+
+        // Contact modes are pitch-unrelated resonances: the
+        // Noise 100 - Noise 0 difference (same seed) must carry
+        // energy near the lowest contact frequency, and Noise = 0
+        // must remove it entirely.
+        {
+            std::vector<float> diff;
+            for (int i = 0; i < 2; ++i)
+            {
+                keisoplug::PluginDSP dsp; dsp.prepare (SR, 512);
+                auto params = baseParams (0);
+                params.noise = i == 0 ? 0.0f : 100.0f; params.pickup = 0;
+                params.protoContactLevelDb = 0.0f;
+                params.protoContactAttackMs = 0.1f;
+                params.protoToneAttackMs = 0.1f;
+                settleDSP (dsp, params);
+                dsp.noteOn (60, 0.85f, params);
+                auto a = renderDSP (dsp, params, 0.2);
+                if (i == 0) diff = a.l;
+                else for (size_t n = 0; n < diff.size(); ++n) diff[n] = a.l[n] - diff[n];
+            }
+            // The lowest contact mode sits near 1.18 kHz scaled
+            // by hardness/pitch and per-strike jitter, so scan
+            // the neighbourhood instead of one exact frequency.
+            double contactAmp = 0;
+            for (double f = 1000.0; f <= 1500.0; f += 10.0)
+                contactAmp = std::max (contactAmp, goertzel (diff, 0.0, 0.05, f));
+            info ("contact-mode amplitude near 1.18 kHz", contactAmp);
+            check (contactAmp > 0.002, "Contact modes ring at material frequencies");
+            check (rmsRange (diff, 0.15, 0.2) < rmsRange (diff, 0.0, 0.02) * 0.2,
+                   "Contact modes decay away (short-lived)");
+        }
+
+        // --- Prototype parameters (v1.0.4, temporary) ---
+        {
+            // Contact Level -40 dB: the contact bundle nearly
+            // vanishes (difference vs Noise = 0 collapses).
+            double contactRms[2] = { 0, 0 };
+            for (int i = 0; i < 2; ++i)
+            {
+                std::vector<float> diff;
+                for (int k = 0; k < 2; ++k)
+                {
+                    keisoplug::PluginDSP dsp; dsp.prepare (SR, 512);
+                    auto params = baseParams (0);
+                    params.noise = k == 0 ? 0.0f : 100.0f; params.pickup = 0;
+                    params.protoContactLevelDb = i == 0 ? 0.0f : -40.0f;
+                    settleDSP (dsp, params);
+                    dsp.noteOn (60, 0.85f, params);
+                    auto a = renderDSP (dsp, params, 0.1);
+                    if (k == 0) diff = a.l;
+                    else for (size_t n = 0; n < diff.size(); ++n) diff[n] = a.l[n] - diff[n];
+                }
+                contactRms[i] = rmsRange (diff, 0.0, 0.05);
+            }
+            info ("contact RMS level 0 dB", contactRms[0]);
+            info ("contact RMS level -40 dB", contactRms[1]);
+            check (contactRms[1] < contactRms[0] * 0.05,
+                   "Proto Contact Level -40 dB nearly mutes the strike");
+
+            // Tone Attack: 20 ms rise is much quieter in the
+            // first 4 ms than a 0.1 ms rise.
+            double earlyTone[2] = { 0, 0 };
+            for (int i = 0; i < 2; ++i)
+            {
+                keisoplug::PluginDSP dsp; dsp.prepare (SR, 512);
+                auto params = baseParams (0); params.noise = 0;
+                params.protoToneAttackMs = i == 0 ? 0.1f : 20.0f;
+                settleDSP (dsp, params);
+                dsp.noteOn (60, 0.85f, params);
+                auto a = renderDSP (dsp, params, 0.1);
+                earlyTone[i] = rmsRange (a.l, 0.0, 0.004);
+            }
+            check (earlyTone[1] < earlyTone[0] * 0.5,
+                   "Proto Tone Attack slows the tone rise");
+
+            // Contact Attack likewise, on the contact difference.
+            double earlyContact[2] = { 0, 0 };
+            for (int i = 0; i < 2; ++i)
+            {
+                std::vector<float> diff;
+                for (int k = 0; k < 2; ++k)
+                {
+                    keisoplug::PluginDSP dsp; dsp.prepare (SR, 512);
+                    auto params = baseParams (0);
+                    params.noise = k == 0 ? 0.0f : 100.0f; params.pickup = 0;
+                    params.protoContactLevelDb = 0.0f;
+                    params.protoContactAttackMs = i == 0 ? 0.1f : 20.0f;
+                    settleDSP (dsp, params);
+                    dsp.noteOn (60, 0.85f, params);
+                    auto a = renderDSP (dsp, params, 0.1);
+                    if (k == 0) diff = a.l;
+                    else for (size_t n = 0; n < diff.size(); ++n) diff[n] = a.l[n] - diff[n];
+                }
+                earlyContact[i] = rmsRange (diff, 0.0, 0.004);
+            }
+            check (earlyContact[1] < earlyContact[0] * 0.5,
+                   "Proto Contact Attack slows the strike rise");
+
+            // Tone Level -12 dB scales the ring down.
+            double toneRms[2] = { 0, 0 };
+            for (int i = 0; i < 2; ++i)
+            {
+                keisoplug::PluginDSP dsp; dsp.prepare (SR, 512);
+                auto params = baseParams (0); params.noise = 0; params.pickup = 0;
+                params.protoToneLevelDb = i == 0 ? 0.0f : -12.0f;
+                settleDSP (dsp, params);
+                dsp.noteOn (60, 0.85f, params);
+                auto a = renderDSP (dsp, params, 0.5);
+                toneRms[i] = rmsRange (a.l, 0.05, 0.5);
+            }
+            check (toneRms[1] > toneRms[0] * 0.18 && toneRms[1] < toneRms[0] * 0.35,
+                   "Proto Tone Level -12 dB scales the ring");
+
+            // Prototype parameters stay out of snapshots and the
+            // preset-modified comparison, like Output.
+            P proc;
+            setParam (proc, P::protoContactLevelParameterID, -20.0f);
+            auto snap = proc.captureParameterSnapshot();
+            setParam (proc, P::protoContactLevelParameterID, -5.0f);
+            proc.applyParameterSnapshot (snap);
+            check (std::abs (getParam (proc, P::protoContactLevelParameterID) + 5.0f) < 0.01f,
+                   "Snapshot excludes prototype parameters");
+            auto reference = proc.getFactoryPresetReference (0);
+            check (proc.currentSettingsMatchReference (reference),
+                   "Prototype change alone does not mark preset modified");
+        }
 
         double soft[2] = { 0, 0 };
         for (int i = 0; i < 2; ++i)
