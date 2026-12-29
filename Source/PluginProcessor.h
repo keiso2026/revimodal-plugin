@@ -88,6 +88,22 @@ public:
     static constexpr const char* tremDepthParameterID = "tremDepth";
     static constexpr const char* widthParameterID   = "width";
     static constexpr const char* velSensParameterID = "velSens";
+    // PROTOTYPE parameters (v1.0.4, temporary trial controls -
+    // may be removed once the attack balance settles). IDs are
+    // proto-prefixed so they are easy to find and strip out.
+    // Excluded from factory/user presets, A/B snapshots and
+    // the preset-modified asterisk, like Output.
+    static constexpr const char* protoContactLevelParameterID  = "protoContactLevel";
+    static constexpr const char* protoContactAttackParameterID = "protoContactAttack";
+    static constexpr const char* protoToneLevelParameterID     = "protoToneLevel";
+    static constexpr const char* protoToneAttackParameterID    = "protoToneAttack";
+    static bool isPrototypeParameterID (const juce::String& id)
+    {
+        return id == protoContactLevelParameterID
+            || id == protoContactAttackParameterID
+            || id == protoToneLevelParameterID
+            || id == protoToneAttackParameterID;
+    }
     static constexpr int numFactoryPresets = 40;
 private:
     void applyPresetIfChanged();
@@ -113,6 +129,10 @@ private:
     std::atomic<float>* tremDepthParameter = nullptr;
     std::atomic<float>* widthParameter = nullptr;
     std::atomic<float>* velSensParameter = nullptr;
+    std::atomic<float>* protoContactLevelParameter = nullptr;
+    std::atomic<float>* protoContactAttackParameter = nullptr;
+    std::atomic<float>* protoToneLevelParameter = nullptr;
+    std::atomic<float>* protoToneAttackParameter = nullptr;
     int lastPreset = -1;
     // Editor-requested re-application of the current factory
     // preset; consumed by applyPresetIfChanged(). -1 = none.

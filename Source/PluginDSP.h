@@ -30,7 +30,7 @@ struct ModalParams
     int   model     = 0;      // 0..7, applied to newly struck notes
     float mallet    = 50.0f;  // 0..100 hardness
     float strike    = 30.0f;  // 0..100, 0 = centre, 100 = edge
-    float noise     = 25.0f;  // 0..100 contact noise amount
+    float noise     = 25.0f;  // 0..100 contact (material) amount
     float decayPct  = 100.0f; // 25..200 % decay time scale
     float damping   = 50.0f;  // 0..100, higher = darker tail
     float body      = 50.0f;  // 0..100 body / resonator support
@@ -40,6 +40,16 @@ struct ModalParams
     float tremDepth = 0.0f;   // 0..100
     float width     = 50.0f;  // 0..100 pitch-based stereo spread
     float velSens   = 70.0f;  // 0..100
+    // PROTOTYPE parameters (v1.0.4, temporary): contact (strike)
+    // and tone (resonator) level / attack time, split so the
+    // owner can balance the strike against the ring by ear.
+    // These are trial controls and may be removed once the
+    // values settle; they are excluded from presets / A/B /
+    // the preset-modified asterisk, like Output.
+    float protoContactLevelDb  = -12.0f; // -40..+6 dB
+    float protoContactAttackMs = 8.0f;   // 0.1..20 ms
+    float protoToneLevelDb     = 0.0f;   // -12..+6 dB
+    float protoToneAttackMs    = 8.0f;   // 0.1..20 ms
 };
 
 struct ModeDef
@@ -58,9 +68,9 @@ struct ModelDef
     int numModes;
     float decayPitchExp;  // T60 halving rate per octave above C4
     float damperStrength; // 0 = note-off barely stops it, 1 = full
-    float noiseCentreHz;  // contact noise band centre at C4
-    float noiseTimeMs;    // contact noise decay time
-    float noiseGain;
+    float contactFreqScale;  // contact-mode bundle frequency scale
+    float contactDecayScale; // contact-mode decay time scale
+    float contactGain;       // contact-mode bundle level
     float bodyRatio;      // body / resonator extra mode ratio
     float bodyT60;
     float bodyGain;       // at Body = 100
@@ -253,7 +263,7 @@ public:
             for (int i = 0; i < v.numModes; ++i)
                 level += std::abs (v.modes[(size_t) i].z);
             v.level = level * v.fadeGain;
-            if (v.level < 2.0e-5f && v.noiseEnv < 1.0e-4f)
+            if (v.level < 2.0e-5f && v.contactEnv < 1.0e-4f)
                 v.active = false;
         }
     }
@@ -284,11 +294,26 @@ private:
         float fadeRate = 0.0f;   // extra decay, 1/s
         float fadeCoeff = 1.0f;
         float panL = 0.7071f, panR = 0.7071f;
-        // Contact noise
+        // Contact modes: a bundle of short-lived resonances
+        // unrelated to the pitch - the material "tok" of the
+        // strike (v1.0.3; replaced the white-noise burst, whose
+        // band-pass peak read as a separate pitched ping ahead
+        // of the fundamental).
+        static constexpr int maxContactModes = 6;
         uint32_t rng = 0x1234567u;
-        float noiseSvfLow = 0.0f, noiseSvfBand = 0.0f;
-        float noiseSvfCoeff = 0.0f;
-        float noiseEnv = 0.0f, noiseEnvCoeff = 0.0f, noiseAmp = 0.0f;
+        std::array<std::complex<float>, maxContactModes> contactZ {};
+        std::array<std::complex<float>, maxContactModes> contactCoeff {};
+        int numContactModes = 0;
+        float contactEnv = 0.0f, contactEnvCoeff = 0.0f, contactAmp = 0.0f;
+        // Raised-cosine attack fades, split between the tone
+        // (modes) and the contact bundle so the prototype
+        // parameters can shape each rise separately (v1.0.4).
+        // Defaults are both 8 ms: a real hammer stays in
+        // contact for a few ms, and the near-instant rise read
+        // as digital / plucked in listening checks.
+        int toneAttackPos = 0, toneAttackLen = 1;
+        int contactAttackPos = 0, contactAttackLen = 1;
+        float toneGain = 1.0f; // prototype Tone Level, linear
         // Pickup ADAA state
         float pickupPrevX = 0.0f;
         bool pickupPrimed = false;
@@ -455,8 +480,20 @@ private:
                             * (fundamentalLike
                                    ? std::pow (fundamentalTaper, taperAmount)
                                    : 1.0f);
-            // Sine phase: starts at zero, rises over a quarter period.
-            m.z = { 0.0f, -amp };
+            // Attack phase (v1.0.3): modes used to start at sine
+            // phase (zero, peaking a quarter period late), so the
+            // contact burst spoke first and the fundamental
+            // arrived a few ms later - a double attack, worst on
+            // low electric-piano notes. A magnetic pickup senses
+            // velocity, so the fundamental should speak at once:
+            // lean the phase toward cosine, most for the
+            // fundamental / body, less for high modes (whose
+            // quarter period is sub-ms anyway). The voice-level
+            // attack fade keeps the step click-free.
+            const float phaseLean = fundamentalLike
+                ? 1.31f  // 75 degrees
+                : 1.31f / (1.0f + 0.55f * juce::jmax (0.0f, std::log2 (ratio)));
+            m.z = { amp * std::sin (phaseLean), -amp * std::cos (phaseLean) };
         };
 
         for (int i = 0; i < def.numModes; ++i)
@@ -466,8 +503,23 @@ private:
             // component of the instrument, so it takes only a
             // third of the taper; the output high-pass still
             // keeps the subsonic wobble out.
-            addMode (md.ratio, md.gain, md.t60, md.shape, md.velSens,
-                     md.ratio <= 1.01f, md.ratio < 0.75f ? 0.3f : 1.0f);
+            if (def.pickup && std::abs (md.ratio - 1.0f) < 0.01f)
+            {
+                // Two-stage fundamental decay (v1.0.4, electric
+                // pianos): a fast component that falls away
+                // after the strike plus a slower tail. A single
+                // exponential read as a plucked string in
+                // listening checks; the real decay settles in
+                // two stages. Fast 48 % at T60 x0.14, slow
+                // 62 % at T60 x1.18 (chosen by comparison).
+                addMode (md.ratio, md.gain * 0.48f, md.t60 * 0.14f,
+                         md.shape, md.velSens, true);
+                addMode (md.ratio, md.gain * 0.62f, md.t60 * 1.18f,
+                         md.shape, md.velSens, true);
+            }
+            else
+                addMode (md.ratio, md.gain, md.t60, md.shape, md.velSens,
+                         md.ratio <= 1.01f, md.ratio < 0.75f ? 0.3f : 1.0f);
         }
         // Beating partner for the fundamental on low notes: a
         // second fundamental a few cents sharp, faded in below
@@ -493,15 +545,57 @@ private:
         v.level = 1.0f;
         updateVoiceCoefficients (v, params);
 
-        // Contact noise burst.
-        const float centre = juce::jlimit (300.0f, 9000.0f,
-            def.noiseCentreHz * std::pow (2.0f, (float) (midiNote - 60) / 24.0f));
-        v.noiseSvfCoeff = 2.0f * std::sin (juce::MathConstants<float>::pi * centre / (float) sampleRate);
-        const float noiseTau = def.noiseTimeMs * 0.001f * (0.7f + 0.6f * hardness);
-        v.noiseEnvCoeff = std::exp (-1.0f / (noiseTau * (float) sampleRate));
-        v.noiseEnv = 1.0f;
-        v.noiseAmp = def.noiseGain * juce::jlimit (0.0f, 1.0f, params.noise / 100.0f)
-                   * velAmp * 4.0f;
+        // Contact-mode bundle (v1.0.3, chosen by listening
+        // comparison against white/pink noise variants): six
+        // short resonances at pitch-unrelated frequencies, so
+        // the strike reads as material rather than hiss or a
+        // pitched ping. Frequencies scale a little with the
+        // model (small hard instruments higher), the pitch and
+        // the mallet hardness; per-strike jitter +-3 %.
+        {
+            static const float baseFreq[6] = { 1180.0f, 1870.0f, 2740.0f,
+                                               3980.0f, 5790.0f, 8230.0f };
+            static const float baseGain[6] = { 1.00f, 0.78f, 0.58f,
+                                               0.42f, 0.30f, 0.20f };
+            static const float baseT60[6]  = { 0.090f, 0.062f, 0.043f,
+                                               0.029f, 0.019f, 0.013f };
+            const float freqScale = def.contactFreqScale
+                * std::pow (2.0f, (float) (midiNote - 60) / 48.0f)
+                * (0.85f + 0.35f * hardness);
+            v.numContactModes = Voice::maxContactModes;
+            for (int i = 0; i < Voice::maxContactModes; ++i)
+            {
+                const float f = juce::jlimit (200.0f, 16000.0f,
+                                              baseFreq[i] * freqScale);
+                const float jitter = 1.0f + (nextRandom01 (v.rng) * 2.0f - 1.0f) * 0.03f;
+                // Cosine phase: the material speaks immediately,
+                // together with the fundamental.
+                v.contactZ[(size_t) i] = { baseGain[i], 0.0f };
+                const float t60 = baseT60[i] * def.contactDecayScale;
+                const float mag = std::exp (-6.907755f / (t60 * (float) sampleRate));
+                const float theta = 2.0f * juce::MathConstants<float>::pi
+                                  * f * jitter / (float) sampleRate;
+                v.contactCoeff[(size_t) i] = std::polar (mag, theta);
+            }
+            // Envelope only keeps the voice alive while the
+            // contact modes ring (tau 30 ms covers the longest).
+            v.contactEnvCoeff = std::exp (-1.0f / (0.030f * (float) sampleRate));
+            v.contactEnv = 1.0f;
+            // Level matched by RMS to the old noise burst in the
+            // comparison renders (factor 0.696), so existing
+            // preset Noise values keep their meaning.
+            v.contactAmp = def.contactGain
+                         * juce::jlimit (0.0f, 1.0f, params.noise / 100.0f)
+                         * velAmp * 4.0f * 0.696f
+                         * std::pow (10.0f, params.protoContactLevelDb / 20.0f);
+            v.toneGain = std::pow (10.0f, params.protoToneLevelDb / 20.0f);
+            v.toneAttackPos = 0;
+            v.toneAttackLen = juce::jmax (1, (int) (params.protoToneAttackMs
+                                                    * 0.001 * sampleRate));
+            v.contactAttackPos = 0;
+            v.contactAttackLen = juce::jmax (1, (int) (params.protoContactAttackMs
+                                                       * 0.001 * sampleRate));
+        }
     }
 
     void updateVoiceCoefficients (Voice& v, const ModalParams& params)
@@ -608,29 +702,50 @@ private:
         return (1.0f - blend) * x + blend * wet;
     }
 
+    static float attackFade (int& pos, int len)
+    {
+        if (pos >= len) return 1.0f;
+        const float t = (float) pos / (float) len;
+        ++pos;
+        return 0.5f - 0.5f * std::cos (juce::MathConstants<float>::pi * t);
+    }
+
     float renderVoiceSample (Voice& v)
     {
-        float s = 0.0f;
+        // Tone (modes) and contact bundle rise separately
+        // (prototype parameters, v1.0.4); both default to an
+        // 8 ms raised-cosine fade.
+        float tone = 0.0f;
         for (int i = 0; i < v.numModes; ++i)
         {
             auto& m = v.modes[(size_t) i];
             const float zr = m.z.real(), zi = m.z.imag();
             m.z = { zr * m.coeff.real() - zi * m.coeff.imag(),
                     zr * m.coeff.imag() + zi * m.coeff.real() };
-            s += m.z.real();
+            tone += m.z.real();
         }
-        if (v.noiseEnv > 1.0e-4f)
+        float contact = 0.0f;
+        if (v.contactEnv > 1.0e-4f)
         {
-            if (v.noiseAmp > 0.0f)
+            if (v.contactAmp > 0.0f)
             {
-                const float white = nextRandom01 (v.rng) * 2.0f - 1.0f;
-                v.noiseSvfLow += v.noiseSvfCoeff * v.noiseSvfBand;
-                const float high = white - v.noiseSvfLow - v.noiseSvfBand;
-                v.noiseSvfBand += v.noiseSvfCoeff * high;
-                s += v.noiseSvfBand * v.noiseEnv * v.noiseAmp;
+                float cm = 0.0f;
+                for (int i = 0; i < v.numContactModes; ++i)
+                {
+                    auto& z = v.contactZ[(size_t) i];
+                    const auto& c = v.contactCoeff[(size_t) i];
+                    z = { z.real() * c.real() - z.imag() * c.imag(),
+                          z.real() * c.imag() + z.imag() * c.real() };
+                    cm += z.real();
+                }
+                contact = cm * 0.35f * v.contactAmp;
             }
-            v.noiseEnv *= v.noiseEnvCoeff;
+            v.contactEnv *= v.contactEnvCoeff;
         }
+        float s = tone * v.toneGain
+                    * attackFade (v.toneAttackPos, v.toneAttackLen)
+                + contact
+                    * attackFade (v.contactAttackPos, v.contactAttackLen);
         if (v.pickupEnabled)
             s = processPickup (v, s);
         {
@@ -661,7 +776,14 @@ private:
 };
 
 // ---------------------------------------------------------------------
-// Mode tables. Ratios are the inharmonic partial series of each
+// Mode tables. Electric-piano tables (v1.0.4): integer
+// harmonics are kept low (tine 2x/3x at 0.06/0.03, reed
+// 2x/3x/4x at 0.12/0.07/0.06) and the inharmonic cantilever
+// modes (4.16x, 6.27x, 5.43x...) carry the attack - a strong
+// integer ladder read as a plucked string, and in the real
+// instrument most integer harmonics come from the pickup
+// non-linearity anyway. Ratios are the inharmonic partial
+// series of each
 // resonator family (tuned bars near 1/4/10, free bars at the
 // squared beam ratios 1/2.76/5.40/8.93..., cantilever teeth near
 // 1/6.27/17.5, bell hum/prime/tierce...). T60 values are at C4.
@@ -670,22 +792,22 @@ namespace modalmodels
 {
 inline const ModeDef tineModes[] = {
     { 1.00f, 1.00f, 7.0f, 0.0f, 1.0f },
-    { 2.00f, 0.25f, 2.5f, 0.3f, 2.0f },
-    { 3.01f, 0.12f, 1.2f, 0.5f, 3.0f },
-    { 4.16f, 0.35f, 0.35f, 0.8f, 4.0f },
-    { 6.27f, 0.28f, 0.22f, 0.9f, 5.0f },
-    { 9.40f, 0.15f, 0.12f, 1.0f, 6.0f },
+    { 2.00f, 0.06f, 2.5f, 0.3f, 2.0f },
+    { 3.01f, 0.03f, 1.2f, 0.5f, 3.0f },
+    { 4.16f, 0.45f, 0.35f, 0.8f, 4.0f },
+    { 6.27f, 0.38f, 0.22f, 0.9f, 5.0f },
+    { 9.40f, 0.18f, 0.12f, 1.0f, 6.0f },
     { 13.90f, 0.08f, 0.07f, 1.0f, 7.0f },
     { 19.70f, 0.04f, 0.04f, 1.0f, 8.0f },
 };
 inline const ModeDef reedModes[] = {
     { 1.00f, 1.00f, 4.5f, 0.0f, 1.0f },
-    { 2.00f, 0.45f, 1.8f, 0.3f, 2.0f },
-    { 3.00f, 0.30f, 0.9f, 0.5f, 3.0f },
-    { 4.02f, 0.22f, 0.5f, 0.7f, 4.0f },
-    { 5.43f, 0.18f, 0.28f, 0.9f, 5.0f },
-    { 7.90f, 0.12f, 0.15f, 1.0f, 6.0f },
-    { 11.20f, 0.07f, 0.08f, 1.0f, 7.0f },
+    { 2.00f, 0.12f, 1.8f, 0.3f, 2.0f },
+    { 3.00f, 0.07f, 0.9f, 0.5f, 3.0f },
+    { 4.02f, 0.06f, 0.5f, 0.7f, 4.0f },
+    { 5.43f, 0.30f, 0.28f, 0.9f, 5.0f },
+    { 7.90f, 0.18f, 0.15f, 1.0f, 6.0f },
+    { 11.20f, 0.09f, 0.08f, 1.0f, 7.0f },
     { 15.60f, 0.04f, 0.05f, 1.0f, 8.0f },
 };
 inline const ModeDef marimbaModes[] = {
@@ -738,8 +860,9 @@ inline const ModeDef tubularBellModes[] = {
     { 6.79f, 0.06f, 0.2f, 1.0f, 8.0f },
 };
 
-// name, modes, count, decayPitchExp, damperStrength, noiseCentre,
-// noiseTimeMs, noiseGain, bodyRatio, bodyT60, bodyGain, bodyEqHz,
+// name, modes, count, decayPitchExp, damperStrength,
+// contactFreqScale, contactDecayScale, contactGain, bodyRatio,
+// bodyT60, bodyGain, bodyEqHz,
 // pickup, stereoTremolo, gain, contactMs, lowTaperStart,
 // lowTaperPerOctave, lowHpHz. Taper/HP settings follow each
 // instrument's real size/range (strengthened in the v1.0.2
@@ -749,14 +872,14 @@ inline const ModeDef tubularBellModes[] = {
 // glockenspiel strongest from D4 / 120 and 110 Hz, tubular
 // bell weak from A2 / 30 Hz (hum mostly exempt, see initVoice).
 inline const ModelDef modelDefs[PluginDSP::numModels] = {
-    { "Tine Piano",   tineModes,         8, 0.35f, 0.90f, 1800.0f, 12.0f, 0.50f, 1.0f, 9.0f, 0.35f, 180.0f,  true,  true,  0.50f, 1.6f, 50.0f, 0.68f, 35.0f },
-    { "Reed Piano",   reedModes,         8, 0.35f, 0.90f, 2400.0f, 10.0f, 0.55f, 1.0f, 5.0f, 0.25f, 300.0f,  true,  true,  0.46f, 1.5f, 50.0f, 0.68f, 35.0f },
-    { "Marimba",      marimbaModes,      5, 0.50f, 0.35f, 900.0f,  18.0f, 0.45f, 1.0f, 2.2f, 0.45f, 240.0f,  false, false, 0.56f, 3.0f, 38.0f, 0.70f, 30.0f },
-    { "Vibraphone",   vibraphoneModes,   4, 0.40f, 1.00f, 1200.0f, 14.0f, 0.40f, 1.0f, 9.0f, 0.40f, 200.0f,  false, false, 0.50f, 2.2f, 50.0f, 0.58f, 45.0f },
-    { "Kalimba",      kalimbaModes,      5, 0.45f, 0.70f, 2600.0f, 8.0f,  0.60f, 1.0f, 2.8f, 0.20f, 500.0f,  false, false, 0.53f, 1.4f, 57.0f, 0.38f, 90.0f },
-    { "Music Box",    musicBoxModes,     6, 0.40f, 0.04f, 4200.0f, 6.0f,  0.50f, 2.0f, 2.0f, 0.15f, 1200.0f, false, false, 0.44f, 1.0f, 62.0f, 0.34f, 120.0f },
-    { "Glockenspiel", glockenspielModes, 7, 0.45f, 0.10f, 3600.0f, 8.0f,  0.55f, 1.0f, 3.0f, 0.15f, 2000.0f, false, false, 0.40f, 1.2f, 62.0f, 0.38f, 110.0f },
-    { "Tubular Bell", tubularBellModes, 10, 0.30f, 0.80f, 1500.0f, 16.0f, 0.45f, 0.5f, 7.0f, 0.20f, 300.0f,  false, false, 0.44f, 2.0f, 45.0f, 0.80f, 30.0f },
+    { "Tine Piano",   tineModes,         8, 0.35f, 0.90f, 1.00f, 1.00f, 0.50f, 1.0f, 9.0f, 0.35f, 180.0f,  true,  true,  0.50f, 1.6f, 50.0f, 0.68f, 35.0f },
+    { "Reed Piano",   reedModes,         8, 0.35f, 0.90f, 1.15f, 0.90f, 0.55f, 1.0f, 5.0f, 0.25f, 300.0f,  true,  true,  0.46f, 1.5f, 50.0f, 0.68f, 35.0f },
+    { "Marimba",      marimbaModes,      5, 0.50f, 0.35f, 0.71f, 1.40f, 0.45f, 1.0f, 2.2f, 0.45f, 240.0f,  false, false, 0.56f, 3.0f, 38.0f, 0.70f, 30.0f },
+    { "Vibraphone",   vibraphoneModes,   4, 0.40f, 1.00f, 0.82f, 1.10f, 0.40f, 1.0f, 9.0f, 0.40f, 200.0f,  false, false, 0.50f, 2.2f, 50.0f, 0.58f, 45.0f },
+    { "Kalimba",      kalimbaModes,      5, 0.45f, 0.70f, 1.20f, 0.60f, 0.60f, 1.0f, 2.8f, 0.20f, 500.0f,  false, false, 0.53f, 1.4f, 57.0f, 0.38f, 90.0f },
+    { "Music Box",    musicBoxModes,     6, 0.40f, 0.04f, 1.53f, 0.45f, 0.50f, 2.0f, 2.0f, 0.15f, 1200.0f, false, false, 0.44f, 1.0f, 62.0f, 0.34f, 120.0f },
+    { "Glockenspiel", glockenspielModes, 7, 0.45f, 0.10f, 1.41f, 0.55f, 0.55f, 1.0f, 3.0f, 0.15f, 2000.0f, false, false, 0.40f, 1.2f, 62.0f, 0.38f, 110.0f },
+    { "Tubular Bell", tubularBellModes, 10, 0.30f, 0.80f, 0.91f, 1.30f, 0.45f, 0.5f, 7.0f, 0.20f, 300.0f,  false, false, 0.44f, 2.0f, 45.0f, 0.80f, 30.0f },
 };
 } // namespace modalmodels
 

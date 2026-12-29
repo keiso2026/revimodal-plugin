@@ -27,6 +27,10 @@ ReviModalAudioProcessor::ReviModalAudioProcessor()
  tremDepthParameter=apvts.getRawParameterValue(tremDepthParameterID);
  widthParameter=apvts.getRawParameterValue(widthParameterID);
  velSensParameter=apvts.getRawParameterValue(velSensParameterID);
+ protoContactLevelParameter=apvts.getRawParameterValue(protoContactLevelParameterID);
+ protoContactAttackParameter=apvts.getRawParameterValue(protoContactAttackParameterID);
+ protoToneLevelParameter=apvts.getRawParameterValue(protoToneLevelParameterID);
+ protoToneAttackParameter=apvts.getRawParameterValue(protoToneAttackParameterID);
  refreshUserPresetCache();
 }
 ReviModalAudioProcessor::~ReviModalAudioProcessor()=default;
@@ -57,6 +61,17 @@ juce::AudioProcessorValueTreeState::ParameterLayout ReviModalAudioProcessor::cre
  juce::ignoreUnused(plain);
  layout.add(std::make_unique<juce::AudioParameterFloat>(juce::ParameterID{outputParameterID,1},"Output",juce::NormalisableRange<float>(-24.0f,12.0f,0.1f),0.0f,
    juce::AudioParameterFloatAttributes().withLabel("dB").withStringFromValueFunction([](float v,int){return juce::String(v,1)+" dB";})));
+ // PROTOTYPE parameters (v1.0.4, temporary): contact (strike)
+ // vs tone (ring) level and attack time, for balancing the
+ // attack by ear during the trial phase. Excluded from
+ // presets / A/B / the modified asterisk, like Output; may
+ // be removed once the values settle.
+ auto dbAttr=juce::AudioParameterFloatAttributes().withLabel("dB").withStringFromValueFunction([](float v,int){return juce::String(v,1)+" dB";});
+ auto msAttr=juce::AudioParameterFloatAttributes().withLabel("ms").withStringFromValueFunction([](float v,int){return juce::String(v,1)+" ms";});
+ layout.add(std::make_unique<juce::AudioParameterFloat>(juce::ParameterID{protoContactLevelParameterID,1},"Contact Level",juce::NormalisableRange<float>(-40.0f,6.0f,0.1f),-12.0f,dbAttr));
+ layout.add(std::make_unique<juce::AudioParameterFloat>(juce::ParameterID{protoContactAttackParameterID,1},"Contact Attack",juce::NormalisableRange<float>(0.1f,20.0f,0.1f),8.0f,msAttr));
+ layout.add(std::make_unique<juce::AudioParameterFloat>(juce::ParameterID{protoToneLevelParameterID,1},"Tone Level",juce::NormalisableRange<float>(-12.0f,6.0f,0.1f),0.0f,dbAttr));
+ layout.add(std::make_unique<juce::AudioParameterFloat>(juce::ParameterID{protoToneAttackParameterID,1},"Tone Attack",juce::NormalisableRange<float>(0.1f,20.0f,0.1f),8.0f,msAttr));
  // Factory preset selector. The editor reads these names back from
  // this parameter, so this list is the single source of truth.
  layout.add(std::make_unique<juce::AudioParameterChoice>(juce::ParameterID{presetParameterID,1},"Preset",juce::StringArray{
@@ -82,14 +97,14 @@ keisoplug::ParameterSnapshot ReviModalAudioProcessor::captureParameterSnapshot()
 {
  keisoplug::ParameterSnapshot s; s.initialised=true;
  for(auto* p:getParameters()) if(auto* rp=dynamic_cast<juce::RangedAudioParameter*>(p))
- { if(rp->paramID==presetParameterID||rp->paramID==outputParameterID) continue; s.values[rp->paramID]=rp->convertFrom0to1(rp->getValue()); }
+ { if(rp->paramID==presetParameterID||rp->paramID==outputParameterID||isPrototypeParameterID(rp->paramID)) continue; s.values[rp->paramID]=rp->convertFrom0to1(rp->getValue()); }
  return s;
 }
 void ReviModalAudioProcessor::applyParameterSnapshot(const keisoplug::ParameterSnapshot& s)
 {
  if(!s.initialised) return;
  for(auto* p:getParameters()) if(auto* rp=dynamic_cast<juce::RangedAudioParameter*>(p))
- { if(rp->paramID==outputParameterID) continue; auto it=s.values.find(rp->paramID); if(it!=s.values.end()) rp->setValueNotifyingHost(rp->convertTo0to1(it->second)); }
+ { if(rp->paramID==outputParameterID||isPrototypeParameterID(rp->paramID)) continue; auto it=s.values.find(rp->paramID); if(it!=s.values.end()) rp->setValueNotifyingHost(rp->convertTo0to1(it->second)); }
 }
 void ReviModalAudioProcessor::setActiveABSlot(int slot){ slot=juce::jlimit(0,1,slot); if(slot==activeABSlot) return; auto cur=captureParameterSnapshot(); (activeABSlot==0?abSlotA:abSlotB)=cur; activeABSlot=slot; auto& inc=(slot==0?abSlotA:abSlotB); if(!inc.initialised) inc=cur; else applyParameterSnapshot(inc); }
 void ReviModalAudioProcessor::copyABSlotAToB(){ if(activeABSlot==0||!abSlotA.initialised) abSlotA=captureParameterSnapshot(); abSlotB=abSlotA; }
@@ -222,7 +237,7 @@ bool ReviModalAudioProcessor::currentSettingsMatchReference(const keisoplug::Par
  {
    // Output and the preset selector are outside presets, so
    // changing them alone never marks a preset as modified.
-   if(id==outputParameterID||id==presetParameterID) continue;
+   if(id==outputParameterID||id==presetParameterID||isPrototypeParameterID(id)) continue;
    auto* param=apvts.getParameter(id);
    if(param==nullptr) continue;
    // Compare in normalised space: one tolerance covers every
@@ -250,6 +265,10 @@ keisoplug::ModalParams ReviModalAudioProcessor::readModalParams() const
  p.tremDepth=tremDepthParameter->load();
  p.width=widthParameter->load();
  p.velSens=velSensParameter->load();
+ p.protoContactLevelDb=protoContactLevelParameter->load();
+ p.protoContactAttackMs=protoContactAttackParameter->load();
+ p.protoToneLevelDb=protoToneLevelParameter->load();
+ p.protoToneAttackMs=protoToneAttackParameter->load();
  return p;
 }
 

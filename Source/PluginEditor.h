@@ -135,5 +135,13 @@ private:
                      kDamper, kPickup, kTremRate, kTremDepth, kWidth,
                      kVelSens, kOutput, numKnobs };
     std::array<Knob, numKnobs> knobs;
+    // PROTOTYPE panel (v1.0.4, temporary): contact vs tone
+    // level / attack knobs in a strip added on the right;
+    // the existing layout is untouched. Remove together with
+    // the proto* parameters once the attack balance settles.
+    juce::Label protoHeadingLabel, protoNoteLabel;
+    enum ProtoKnobIndex { kProtoContactLevel, kProtoContactAttack,
+                          kProtoToneLevel, kProtoToneAttack, numProtoKnobs };
+    std::array<Knob, numProtoKnobs> protoKnobs;
     JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR (ReviModalAudioProcessorEditor)
 };

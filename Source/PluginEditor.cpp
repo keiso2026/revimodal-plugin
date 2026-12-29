@@ -14,6 +14,11 @@
 //  RowA: 6 knobs x 131 = 786 <= 788 (2 px spare).
 //  RowB: 7 knobs x 112 = 784 <= 788 (4 px spare); OUTPUT is the
 //  last (rightmost) knob = bottom-right (user rule 2026-12-27).
+//  v1.0.4 PROTOTYPE panel (temporary): window widened to
+//  1004x460, existing 820-wide layout untouched at the left.
+//  Panel x 820..1004 (184 wide): heading + note + 2x2 knobs
+//  (2 cols x 84 = 168, x 828..996), version label bottom-right
+//  of the whole window.
 namespace
 {
 const char* const knobNames[] = { "MALLET", "STRIKE", "NOISE", "DECAY",
@@ -34,6 +39,13 @@ const char* const knobParamIDs[] = {
     ReviModalAudioProcessor::widthParameterID,
     ReviModalAudioProcessor::velSensParameterID,
     ReviModalAudioProcessor::outputParameterID };
+const char* const protoKnobNames[] = { "CONTACT LV", "CONTACT ATK",
+                                       "TONE LV", "TONE ATK" };
+const char* const protoKnobParamIDs[] = {
+    ReviModalAudioProcessor::protoContactLevelParameterID,
+    ReviModalAudioProcessor::protoContactAttackParameterID,
+    ReviModalAudioProcessor::protoToneLevelParameterID,
+    ReviModalAudioProcessor::protoToneAttackParameterID };
 const char* const modelButtonNames[] = { "TINE", "REED", "MARIMBA", "VIBRA",
                                          "KALIMBA", "MUSIC BOX", "GLOCK", "BELL" };
 const char* const modelFullNames[] = { "Tine Piano", "Reed Piano", "Marimba",
@@ -113,12 +125,29 @@ ReviModalAudioProcessorEditor::ReviModalAudioProcessorEditor (ReviModalAudioProc
         setupRotarySlider (knobs[(size_t) i].slider, knobs[(size_t) i].label, knobNames[i]);
         knobs[(size_t) i].attachment = std::make_unique<SliderAttachment> (apvts, knobParamIDs[i], knobs[(size_t) i].slider);
     }
+    // PROTOTYPE panel (temporary, v1.0.4).
+    protoHeadingLabel.setText ("PROTOTYPE", juce::dontSendNotification);
+    protoHeadingLabel.setFont (juce::FontOptions (14.0f, juce::Font::bold));
+    protoHeadingLabel.setColour (juce::Label::textColourId, juce::Colour (0xffd4a94e));
+    protoHeadingLabel.setJustificationType (juce::Justification::centred);
+    addAndMakeVisible (protoHeadingLabel);
+    protoNoteLabel.setText ("temporary trial controls", juce::dontSendNotification);
+    protoNoteLabel.setFont (juce::FontOptions (10.5f));
+    protoNoteLabel.setColour (juce::Label::textColourId, juce::Colours::grey);
+    protoNoteLabel.setJustificationType (juce::Justification::centred);
+    addAndMakeVisible (protoNoteLabel);
+    for (int i = 0; i < numProtoKnobs; ++i)
+    {
+        setupRotarySlider (protoKnobs[(size_t) i].slider, protoKnobs[(size_t) i].label, protoKnobNames[i]);
+        protoKnobs[(size_t) i].label.setFont (juce::FontOptions (11.0f, juce::Font::bold));
+        protoKnobs[(size_t) i].attachment = std::make_unique<SliderAttachment> (apvts, protoKnobParamIDs[i], protoKnobs[(size_t) i].slider);
+    }
     versionLabel.setText ("v" + juce::String (ProjectInfo::versionString), juce::dontSendNotification);
     versionLabel.setFont (juce::FontOptions (11.0f));
     versionLabel.setJustificationType (juce::Justification::bottomRight);
     versionLabel.setColour (juce::Label::textColourId, juce::Colours::grey);
     addAndMakeVisible (versionLabel);
-    setSize (820, 460);
+    setSize (1004, 460);
     startTimerHz (15);
 }
 ReviModalAudioProcessorEditor::~ReviModalAudioProcessorEditor() { stopTimer(); }
@@ -333,11 +362,18 @@ void ReviModalAudioProcessorEditor::paint (juce::Graphics& g)
     g.setGradientFill (grad);
     g.fillAll();
     g.setColour (juce::Colour (0xff8a6d3b));
-    g.fillRect (16, 48, getWidth() - 32, 1);
+    g.fillRect (16, 48, 788, 1);
+    // PROTOTYPE panel strip (temporary, v1.0.4): slightly
+    // darker ground with a brass divider, so it reads as an
+    // add-on rather than part of the settled layout.
+    g.setColour (juce::Colour (0x66000000));
+    g.fillRect (820, 0, getWidth() - 820, getHeight());
+    g.setColour (juce::Colour (0xff8a6d3b));
+    g.fillRect (812, 16, 1, getHeight() - 32);
 }
 void ReviModalAudioProcessorEditor::resized()
 {
-    auto area = getLocalBounds().reduced (16); // 788 wide, 428 high at 820x460
+    auto area = juce::Rectangle<int> (16, 16, 788, 428); // original layout, untouched
     titleLabel.setBounds (area.removeFromTop (30)); area.removeFromTop (6);
     auto selectorRow = area.removeFromTop (28);
     panicButton.setBounds (selectorRow.removeFromRight (70)); selectorRow.removeFromRight (8);
@@ -368,6 +404,16 @@ void ReviModalAudioProcessorEditor::resized()
         auto col = rowB.removeFromLeft (112);
         knobs[(size_t) i].label.setBounds (col.removeFromTop (20));
         knobs[(size_t) i].slider.setBounds (col.removeFromTop (130));
+    }
+    // PROTOTYPE panel: x 828..996, heading + note + 2x2 knobs.
+    protoHeadingLabel.setBounds (828, 16, 168, 24);
+    protoNoteLabel.setBounds (828, 40, 168, 16);
+    for (int i = 0; i < numProtoKnobs; ++i)
+    {
+        const int colX = 828 + (i % 2) * 84;
+        const int rowY = 64 + (i / 2) * 150;
+        protoKnobs[(size_t) i].label.setBounds (colX, rowY, 84, 20);
+        protoKnobs[(size_t) i].slider.setBounds (colX, rowY + 20, 84, 130);
     }
     versionLabel.setBounds (getWidth() - 8 - 70, getHeight() - 16, 70, 14);
 }
