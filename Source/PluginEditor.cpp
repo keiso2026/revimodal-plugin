@@ -72,8 +72,8 @@ ReviModalAudioProcessorEditor::ReviModalAudioProcessorEditor (ReviModalAudioProc
         b->setColour (juce::TextButton::textColourOnId, juce::Colour (0xff1a1208));
         addAndMakeVisible (*b);
     }
-    abButtonA.onClick = [this] { audioProcessor.setActiveABSlot (0); updateABButtons(); };
-    abButtonB.onClick = [this] { audioProcessor.setActiveABSlot (1); updateABButtons(); };
+    abButtonA.onClick = [this] { audioProcessor.setActiveABSlot (0); updateABButtons(); refreshPresetSelectionDisplay(); };
+    abButtonB.onClick = [this] { audioProcessor.setActiveABSlot (1); updateABButtons(); refreshPresetSelectionDisplay(); };
     // ">" ASCII at 28 px wide - do NOT change back to U+2192: it
     // rendered as "..." in Studio One (ReviComp 2A bug, fixed v1.0.1).
     abCopyButton.setButtonText (">");
@@ -103,6 +103,7 @@ ReviModalAudioProcessorEditor::ReviModalAudioProcessorEditor (ReviModalAudioProc
             if (auto* param = audioProcessor.getValueTreeState().getParameter (ReviModalAudioProcessor::modelParameterID))
             { param->beginChangeGesture(); param->setValueNotifyingHost (param->convertTo0to1 ((float) i)); param->endChangeGesture(); }
             updateModelButtons();
+            refreshPresetSelectionDisplay();
         };
         addAndMakeVisible (b);
     }
@@ -149,7 +150,10 @@ void ReviModalAudioProcessorEditor::timerCallback()
 {
     updateABButtons();
     updateModelButtons();
-    if (currentUserPresetName.isEmpty()) refreshPresetSelectionDisplay();
+    // Always refresh: the modified asterisk must track knob
+    // edits and host automation for user presets as well as
+    // factory presets (the refresh only repaints on change).
+    refreshPresetSelectionDisplay();
 }
 namespace { constexpr int userPresetIdBase = 1000; constexpr int saveActionId = 9001; constexpr int deleteActionId = 9002; }
 void ReviModalAudioProcessorEditor::openPresetMenu()
@@ -229,17 +233,44 @@ void ReviModalAudioProcessorEditor::rebuildPresetMenu()
     // (the trigger button holds no item list), so rebuilding
     // just refreshes the names and the display.
     userPresetNames = audioProcessor.getUserPresetNames();
+    presetReferenceValid = false;   // a save may have replaced the file
     refreshPresetSelectionDisplay();
 }
 void ReviModalAudioProcessorEditor::refreshPresetSelectionDisplay()
 {
     displayedPresetId = currentPresetMenuId();
     juce::String text;
-    if (displayedPresetId >= userPresetIdBase && displayedPresetId < userPresetIdBase + userPresetNames.size())
+    const bool isUserPreset = displayedPresetId >= userPresetIdBase
+                              && displayedPresetId < userPresetIdBase + userPresetNames.size();
+    if (isUserPreset)
         text = "User: " + userPresetNames[displayedPresetId - userPresetIdBase];
     else if (displayedPresetId >= 1 && displayedPresetId <= factoryPresetNames.size())
         text = factoryPresetNames[displayedPresetId - 1];
-    presetBox.setDisplayedText (text);
+    // Modified asterisk: compare the live settings against the
+    // displayed preset's reference values. The reference is
+    // reloaded only when the displayed preset changes; the
+    // comparison itself runs every timer tick, so returning a
+    // knob to its preset value clears the asterisk again.
+    if (! presetReferenceValid || presetReferenceId != displayedPresetId
+        || presetReferenceUserName != currentUserPresetName)
+    {
+        presetReferenceId = displayedPresetId;
+        presetReferenceUserName = currentUserPresetName;
+        if (isUserPreset)
+            presetReferenceValid = audioProcessor.getUserPresetReference (currentUserPresetName, presetReference);
+        else if (displayedPresetId >= 1 && displayedPresetId <= factoryPresetNames.size())
+        {
+            presetReference = audioProcessor.getFactoryPresetReference (displayedPresetId - 1);
+            presetReferenceValid = true;
+        }
+        else
+            presetReferenceValid = false;
+    }
+    if (text.isNotEmpty() && presetReferenceValid
+        && ! audioProcessor.currentSettingsMatchReference (presetReference))
+        text += " *";
+    if (presetBox.getDisplayedText() != text)
+        presetBox.setDisplayedText (text);
 }
 void ReviModalAudioProcessorEditor::applyPresetMenuChoice (int id)
 {
@@ -250,7 +281,7 @@ void ReviModalAudioProcessorEditor::applyPresetMenuChoice (int id)
     // re-apply it. When the value DID change, the request is
     // harmless - the poll applies the preset exactly once
     // either way.
-    if (id >= userPresetIdBase && id < userPresetIdBase + userPresetNames.size()) { const auto name = userPresetNames[id - userPresetIdBase]; if (audioProcessor.loadUserPreset (name)) currentUserPresetName = name; refreshPresetSelectionDisplay(); return; }
+    if (id >= userPresetIdBase && id < userPresetIdBase + userPresetNames.size()) { const auto name = userPresetNames[id - userPresetIdBase]; if (audioProcessor.loadUserPreset (name)) currentUserPresetName = name; presetReferenceValid = false; refreshPresetSelectionDisplay(); return; }
     if (id == saveActionId) { saveUserPresetFlow(); return; }
     if (id == deleteActionId) { deleteUserPresetFlow(); return; }
 }

@@ -69,6 +69,10 @@ struct ModelDef
     bool  stereoTremolo;  // true: L/R anti-phase, false: mono motor
     float gain;           // overall voice gain
     float contactMs;      // nominal mallet contact time (brightness)
+    float lowTaperStart;  // MIDI note below which the fundamental tapers
+    float lowTaperPerOctave; // fundamental gain factor per octave below it
+    float lowHpHz;        // per-voice high-pass corner (small instruments
+                          // cannot radiate deep bass, so theirs is high)
 };
 
 class PluginDSP
@@ -100,6 +104,7 @@ public:
         modWheel = 0.0f;
         pedalDown = false;
         eqStateL = eqStateR = BiquadState {};
+        hpStateL = hpStateR = HpState {};
         lastCoeffBend = -100.0f;   // force a coefficient refresh
         lastCoeffDecay = -1.0f;
         lastCoeffDamping = -1.0f;
@@ -236,8 +241,8 @@ public:
                 sumL += s * v.panL * tL;
                 sumR += s * v.panR * tR;
             }
-            outL[n] = processEq (eqStateL, sumL);
-            outR[n] = processEq (eqStateR, sumR);
+            outL[n] = processHighPass (hpStateL, processEq (eqStateL, sumL));
+            outR[n] = processHighPass (hpStateR, processEq (eqStateR, sumR));
         }
 
         // Retire voices that have decayed below audibility.
@@ -287,9 +292,13 @@ private:
         // Pickup ADAA state
         float pickupPrevX = 0.0f;
         bool pickupPrimed = false;
+        // Per-voice model high-pass (RBJ biquad, Q = 1/sqrt(2))
+        float hpB0 = 1.0f, hpB1 = 0.0f, hpB2 = 0.0f, hpA1 = 0.0f, hpA2 = 0.0f;
+        float hpX1 = 0.0f, hpX2 = 0.0f, hpY1 = 0.0f, hpY2 = 0.0f;
     };
 
     struct BiquadState { float x1 = 0, x2 = 0, y1 = 0, y2 = 0; };
+    struct HpState { float x1 = 0, y1 = 0; };
 
     Voice* findFreeVoice()
     {
@@ -331,6 +340,18 @@ private:
         v.model = params.model;
         v.pickupEnabled = def.pickup;
         v.stereoTremolo = def.stereoTremolo;
+        {
+            const float w0 = 2.0f * juce::MathConstants<float>::pi
+                           * def.lowHpHz / (float) sampleRate;
+            const float alpha = std::sin (w0) * 0.70710678f; // Q = 1/sqrt(2)
+            const float cosw = std::cos (w0);
+            const float a0 = 1.0f + alpha;
+            v.hpB0 = (1.0f + cosw) * 0.5f / a0;
+            v.hpB1 = -(1.0f + cosw) / a0;
+            v.hpB2 = v.hpB0;
+            v.hpA1 = -2.0f * cosw / a0;
+            v.hpA2 = (1.0f - alpha) / a0;
+        }
         v.rng = 0x9e3779b9u ^ (uint32_t) (++noteCounter * 2654435761u)
               ^ (uint32_t) (midiNote * 40503);
         if (v.rng == 0) v.rng = 0x1234567u;
@@ -339,12 +360,52 @@ private:
         const float velAmp = (1.0f - sens) * 0.72f + sens * std::pow (vel, 1.45f);
         const float hardness = juce::jlimit (0.0f, 1.0f,
             params.mallet / 100.0f + (vel - 0.55f) * 0.55f * sens);
+        // Low-register correction (v1.0.2): below C4 the tone
+        // used to turn clangy and fake - every mode passed the
+        // excitation corner, high modes rang as long as the
+        // fundamental, and the fundamental itself felt thin.
+        // lowAmount ramps 0 at C4 to 1 at C2 and below; at C4
+        // and above nothing changes.
+        const float octavesBelowC4 = juce::jmax (0.0f, (60.0f - (float) midiNote) / 12.0f);
+        const float lowAmount = juce::jlimit (0.0f, 1.0f, octavesBelowC4 * 0.5f);
         // Excitation spectrum corner: harder / faster strikes keep
-        // the higher modes.
-        const float exciteFc = 900.0f * std::exp (2.6f * hardness) * (1.8f / def.contactMs);
+        // the higher modes. The corner follows the pitch down
+        // below C4 (about -1.2 octaves per octave), so low notes
+        // excite their high modes relatively less instead of
+        // passing them all under a fixed absolute corner.
+        const float exciteFc = 900.0f * std::exp (2.6f * hardness) * (1.8f / def.contactMs)
+                             * juce::jmax (0.15f, std::pow (2.0f, -1.2f * octavesBelowC4));
         // Strike position along the bar: 0.5 = centre, 0.08 = edge.
         const float strikeX = 0.5f - 0.42f * juce::jlimit (0.0f, 1.0f, params.strike / 100.0f);
         const float pitchDecay = std::pow (2.0f, -(float) (midiNote - 60) / 12.0f * def.decayPitchExp);
+        // Fundamental level: the balance against the harmonics
+        // is fixed by the excitation corner and decay sharing
+        // above, NOT by boosting the fundamental - an earlier
+        // +35 % lift plus the beating partner and the body mode
+        // stacked at the same frequency and the low end came
+        // out excessive and unreal. Instead the fundamental
+        // tapers below a per-model start note, by a per-model
+        // factor per octave (ModelDef lowTaper*): small
+        // instruments (music box, kalimba, glockenspiel) thin
+        // out strongly below their real range, electric pianos
+        // only gently, marimba hardly at all (its low range is
+        // real). The body mode, which sits on the fundamental
+        // in most models, tapers faster still below C3 (extra
+        // x0.40 per octave), so very low notes stop swelling.
+        // Second pass after a listening check (and a second
+        // opinion from Gemini, which heard the same excess):
+        // tapers strengthened across the board, small
+        // instruments most, plus a per-voice model high-pass
+        // (lowHpHz) and a shorter low fundamental sustain on
+        // the electric pianos - the 50-100 Hz tail was still
+        // dragging and small instruments still sounded like
+        // synth bass below their real range.
+        const float octavesBelowC3 = juce::jmax (0.0f, (48.0f - (float) midiNote) / 12.0f);
+        const float octavesBelowTaper = juce::jmax (0.0f,
+            (def.lowTaperStart - (float) midiNote) / 12.0f);
+        const float fundamentalTaper = juce::jmax (0.05f,
+            std::pow (def.lowTaperPerOctave, octavesBelowTaper));
+        const float bodyTaper = std::pow (0.40f, octavesBelowC3);
 
         float tableNormSq = 0.0f;
         for (int i = 0; i < def.numModes; ++i)
@@ -352,7 +413,8 @@ private:
         const float norm = def.gain * velAmp / std::sqrt (juce::jmax (0.05f, tableNormSq));
 
         int count = 0;
-        auto addMode = [&] (float ratio, float gain, float t60, float shape, float velExp)
+        auto addMode = [&] (float ratio, float gain, float t60, float shape, float velExp,
+                            bool fundamentalLike = false, float taperAmount = 1.0f)
         {
             if (count >= maxModes || gain <= 0.0f) return;
             const double freq = f0 * (double) ratio;
@@ -371,9 +433,28 @@ private:
             auto& m = v.modes[(size_t) count++];
             m.ratio = ratio;
             m.freq = (float) (freq * std::pow (2.0, cents / 1200.0));
-            m.t60Base = juce::jlimit (0.02f, 20.0f, t60 * pitchDecay);
+            // Below C4 the pitch-decay lengthening is shared out
+            // by mode order: the fundamental keeps the full
+            // lengthening, high modes get progressively less, so
+            // they still die away quickly on low notes instead of
+            // ringing on. At C4 and above pitchDecay applies
+            // uniformly, exactly as before.
+            // Fundamental-like modes also get only part of the
+            // lengthening below C4 (electric pianos least), so
+            // the low sustain settles sooner instead of a deep
+            // fundamental dragging on under the harmonics.
+            const float decayShare = midiNote < 60
+                ? (fundamentalLike
+                       ? (def.pickup ? 0.55f : 0.80f)
+                       : 1.0f / (1.0f + juce::jmax (0.0f, std::log2 (ratio))))
+                : 1.0f;
+            m.t60Base = juce::jlimit (0.02f, 20.0f,
+                                      t60 * std::pow (pitchDecay, decayShare));
             const float amp = gain * spectrum * shapeFactor * velFactor
-                            * nyqFade * gainJitter * norm;
+                            * nyqFade * gainJitter * norm
+                            * (fundamentalLike
+                                   ? std::pow (fundamentalTaper, taperAmount)
+                                   : 1.0f);
             // Sine phase: starts at zero, rises over a quarter period.
             m.z = { 0.0f, -amp };
         };
@@ -381,12 +462,33 @@ private:
         for (int i = 0; i < def.numModes; ++i)
         {
             const auto& md = def.modes[i];
-            addMode (md.ratio, md.gain, md.t60, md.shape, md.velSens);
+            // The tubular bell hum (ratio 0.5) is a real
+            // component of the instrument, so it takes only a
+            // third of the taper; the output high-pass still
+            // keeps the subsonic wobble out.
+            addMode (md.ratio, md.gain, md.t60, md.shape, md.velSens,
+                     md.ratio <= 1.01f, md.ratio < 0.75f ? 0.3f : 1.0f);
         }
+        // Beating partner for the fundamental on low notes: a
+        // second fundamental a few cents sharp, faded in below
+        // C4 (20 % of the fundamental at C2), so long low tones
+        // slowly breathe instead of sitting perfectly still.
+        // One extra mode per voice, well inside the 16 cap.
+        if (lowAmount > 0.01f)
+            for (int i = 0; i < def.numModes; ++i)
+                if (std::abs (def.modes[i].ratio - 1.0f) < 0.01f)
+                {
+                    const auto& md = def.modes[i];
+                    addMode (md.ratio * std::pow (2.0f, 9.0f / 1200.0f),
+                             md.gain * 0.20f * lowAmount, md.t60,
+                             md.shape, md.velSens, true);
+                    break;
+                }
         // Body / resonator support mode (tube, tone bar, box).
-        const float bodyGain = def.bodyGain * juce::jlimit (0.0f, 1.0f, params.body / 100.0f);
+        const float bodyGain = def.bodyGain * juce::jlimit (0.0f, 1.0f, params.body / 100.0f)
+                             * bodyTaper;
         if (bodyGain > 0.001f)
-            addMode (def.bodyRatio, bodyGain, def.bodyT60, 1.0f, 0.0f);
+            addMode (def.bodyRatio, bodyGain, def.bodyT60, 1.0f, 0.0f, true);
         v.numModes = count;
         v.level = 1.0f;
         updateVoiceCoefficients (v, params);
@@ -460,6 +562,19 @@ private:
         return y;
     }
 
+    // Gentle output high-pass (one-pole DC blocker, ~25 Hz):
+    // removes the subsonic envelope wobble from the asymmetric
+    // pickup saturation and any DC, without touching the
+    // audible fundamental (about -0.6 dB at C2, -1.4 dB at E1).
+    float processHighPass (HpState& s, float x)
+    {
+        const float r = std::exp (-2.0f * juce::MathConstants<float>::pi
+                                  * 25.0f / (float) sampleRate);
+        const float y = x - s.x1 + r * s.y1;
+        s.x1 = x; s.y1 = y;
+        return y;
+    }
+
     // Asymmetric soft saturation with first-order ADAA.
     float pickupShape (float x, float drive, float bias, float normSat)
     {
@@ -518,6 +633,12 @@ private:
         }
         if (v.pickupEnabled)
             s = processPickup (v, s);
+        {
+            const float y = v.hpB0 * s + v.hpB1 * v.hpX1 + v.hpB2 * v.hpX2
+                          - v.hpA1 * v.hpY1 - v.hpA2 * v.hpY2;
+            v.hpX2 = v.hpX1; v.hpX1 = s; v.hpY2 = v.hpY1; v.hpY1 = y;
+            s = y;
+        }
         v.fadeGain *= v.fadeCoeff;
         return s * v.fadeGain;
     }
@@ -536,6 +657,7 @@ private:
     int lastEqModel = -1;
     float eqB0 = 1.0f, eqB1 = 0.0f, eqB2 = 0.0f, eqA1 = 0.0f, eqA2 = 0.0f;
     BiquadState eqStateL, eqStateR;
+    HpState hpStateL, hpStateR;
 };
 
 // ---------------------------------------------------------------------
@@ -618,16 +740,23 @@ inline const ModeDef tubularBellModes[] = {
 
 // name, modes, count, decayPitchExp, damperStrength, noiseCentre,
 // noiseTimeMs, noiseGain, bodyRatio, bodyT60, bodyGain, bodyEqHz,
-// pickup, stereoTremolo, gain, contactMs
+// pickup, stereoTremolo, gain, contactMs, lowTaperStart,
+// lowTaperPerOctave, lowHpHz. Taper/HP settings follow each
+// instrument's real size/range (strengthened in the v1.0.2
+// second pass): electric pianos from D3 with a 35 Hz voice
+// high-pass, marimba only below D2 / 30 Hz, vibraphone from
+// D3 / 45 Hz, kalimba strong from A3 / 90 Hz, music box and
+// glockenspiel strongest from D4 / 120 and 110 Hz, tubular
+// bell weak from A2 / 30 Hz (hum mostly exempt, see initVoice).
 inline const ModelDef modelDefs[PluginDSP::numModels] = {
-    { "Tine Piano",   tineModes,         8, 0.35f, 0.90f, 1800.0f, 12.0f, 0.50f, 1.0f, 9.0f, 0.35f, 180.0f,  true,  true,  0.50f, 1.6f },
-    { "Reed Piano",   reedModes,         8, 0.35f, 0.90f, 2400.0f, 10.0f, 0.55f, 1.0f, 5.0f, 0.25f, 300.0f,  true,  true,  0.46f, 1.5f },
-    { "Marimba",      marimbaModes,      5, 0.50f, 0.35f, 900.0f,  18.0f, 0.45f, 1.0f, 2.2f, 0.45f, 240.0f,  false, false, 0.56f, 3.0f },
-    { "Vibraphone",   vibraphoneModes,   4, 0.40f, 1.00f, 1200.0f, 14.0f, 0.40f, 1.0f, 9.0f, 0.40f, 200.0f,  false, false, 0.50f, 2.2f },
-    { "Kalimba",      kalimbaModes,      5, 0.45f, 0.70f, 2600.0f, 8.0f,  0.60f, 1.0f, 2.8f, 0.20f, 500.0f,  false, false, 0.53f, 1.4f },
-    { "Music Box",    musicBoxModes,     6, 0.40f, 0.04f, 4200.0f, 6.0f,  0.50f, 2.0f, 2.0f, 0.15f, 1200.0f, false, false, 0.44f, 1.0f },
-    { "Glockenspiel", glockenspielModes, 7, 0.45f, 0.10f, 3600.0f, 8.0f,  0.55f, 1.0f, 3.0f, 0.15f, 2000.0f, false, false, 0.40f, 1.2f },
-    { "Tubular Bell", tubularBellModes, 10, 0.30f, 0.80f, 1500.0f, 16.0f, 0.45f, 0.5f, 7.0f, 0.20f, 300.0f,  false, false, 0.44f, 2.0f },
+    { "Tine Piano",   tineModes,         8, 0.35f, 0.90f, 1800.0f, 12.0f, 0.50f, 1.0f, 9.0f, 0.35f, 180.0f,  true,  true,  0.50f, 1.6f, 50.0f, 0.68f, 35.0f },
+    { "Reed Piano",   reedModes,         8, 0.35f, 0.90f, 2400.0f, 10.0f, 0.55f, 1.0f, 5.0f, 0.25f, 300.0f,  true,  true,  0.46f, 1.5f, 50.0f, 0.68f, 35.0f },
+    { "Marimba",      marimbaModes,      5, 0.50f, 0.35f, 900.0f,  18.0f, 0.45f, 1.0f, 2.2f, 0.45f, 240.0f,  false, false, 0.56f, 3.0f, 38.0f, 0.70f, 30.0f },
+    { "Vibraphone",   vibraphoneModes,   4, 0.40f, 1.00f, 1200.0f, 14.0f, 0.40f, 1.0f, 9.0f, 0.40f, 200.0f,  false, false, 0.50f, 2.2f, 50.0f, 0.58f, 45.0f },
+    { "Kalimba",      kalimbaModes,      5, 0.45f, 0.70f, 2600.0f, 8.0f,  0.60f, 1.0f, 2.8f, 0.20f, 500.0f,  false, false, 0.53f, 1.4f, 57.0f, 0.38f, 90.0f },
+    { "Music Box",    musicBoxModes,     6, 0.40f, 0.04f, 4200.0f, 6.0f,  0.50f, 2.0f, 2.0f, 0.15f, 1200.0f, false, false, 0.44f, 1.0f, 62.0f, 0.34f, 120.0f },
+    { "Glockenspiel", glockenspielModes, 7, 0.45f, 0.10f, 3600.0f, 8.0f,  0.55f, 1.0f, 3.0f, 0.15f, 2000.0f, false, false, 0.40f, 1.2f, 62.0f, 0.38f, 110.0f },
+    { "Tubular Bell", tubularBellModes, 10, 0.30f, 0.80f, 1500.0f, 16.0f, 0.45f, 0.5f, 7.0f, 0.20f, 300.0f,  false, false, 0.44f, 2.0f, 45.0f, 0.80f, 30.0f },
 };
 } // namespace modalmodels
 

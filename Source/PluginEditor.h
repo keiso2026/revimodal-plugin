@@ -80,6 +80,18 @@ public:
     // ReviDrum V v1.2.2 test pattern for new plugins.
     void openPresetMenu();
     void handlePresetMenuResult (int result);
+    // Refreshes the preset trigger text, including the
+    // "modified" asterisk (v1.0.2 in ReviModal): while the
+    // current settings differ from the loaded preset, the
+    // name is shown with " *" appended. Called by the editor
+    // timer (so knob edits, A/B switches and host automation
+    // all track) and public so the headless tests can drive
+    // the exact display path.
+    void refreshPresetSelectionDisplay();
+    // Refreshes the user preset name list and the display;
+    // called after Save / Delete. Public for the test harness.
+    void rebuildPresetMenu();
+    juce::String getPresetDisplayText() const { return presetBox.getDisplayedText(); }
     int getPresetMenuOpenCount() const noexcept { return presetMenuOpenCount; }
     using PresetMenuPresenter = std::function<void (juce::PopupMenu, std::function<void (int)>)>;
     void setPresetMenuPresenter (PresetMenuPresenter presenter) { presetMenuPresenter = std::move (presenter); }
@@ -87,7 +99,6 @@ private:
     void timerCallback() override;
     void setupRotarySlider (juce::Slider& slider, juce::Label& label, const juce::String& name);
     int currentPresetMenuId();
-    void rebuildPresetMenu(); void refreshPresetSelectionDisplay();
     void saveUserPresetFlow(); void deleteUserPresetFlow(); void updateABButtons();
     void updateModelButtons();
     ReviModalAudioProcessor& audioProcessor;
@@ -101,6 +112,15 @@ private:
     juce::StringArray userPresetNames;
     juce::StringArray factoryPresetNames; // read from the preset parameter
     juce::String currentUserPresetName;
+    // Reference values of the displayed preset, for the
+    // "modified" asterisk comparison. Reloaded whenever the
+    // displayed preset (or user preset name) changes, and
+    // invalidated by rebuildPresetMenu() so saving over the
+    // current user preset refreshes it.
+    keisoplug::ParameterSnapshot presetReference;
+    int presetReferenceId = -1;
+    juce::String presetReferenceUserName;
+    bool presetReferenceValid = false;
     std::array<juce::TextButton, 8> modelButtons;
     using SliderAttachment = juce::AudioProcessorValueTreeState::SliderAttachment;
     struct Knob

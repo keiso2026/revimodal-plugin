@@ -53,6 +53,20 @@ public:
     // the editor's own PopupMenu; keep the two halves together.)
     void requestPresetReapply (int index) { pendingPresetReapply.store (index); }
     bool deleteUserPreset (const juce::String& name);
+    // Preset-modified indicator (v1.0.2): the editor appends
+    // " *" to the preset name while the current settings differ
+    // from the loaded preset. getFactoryPresetReference() /
+    // getUserPresetReference() return the values that preset
+    // sets (Output and the preset selector are never part of a
+    // reference), and currentSettingsMatchReference() compares
+    // the live parameters against such a reference in
+    // normalised (0..1) space with a small tolerance, so float
+    // round-trips never produce a false "*". Message-thread /
+    // editor use only - never call from the audio thread.
+    keisoplug::ParameterSnapshot getFactoryPresetReference (int index) const;
+    bool getUserPresetReference (const juce::String& name,
+                                 keisoplug::ParameterSnapshot& outReference) const;
+    bool currentSettingsMatchReference (const keisoplug::ParameterSnapshot& reference) const;
     static juce::AudioProcessorValueTreeState::ParameterLayout createParameterLayout();
     // PANIC button: stop every voice (fast fade, no click). Called
     // from the message thread; consumed in processBlock.
