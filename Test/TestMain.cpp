@@ -275,6 +275,165 @@ int main()
         info ("tine fundamental T60 estimate (table 7.0)", t60);
         check (t60 > 4.5 && t60 < 11.0, "fundamental T60 matches table within tolerance");
     }
+    // --- Low register (v1.0.2): high modes tamed below C4,
+    // fundamental kept long and lifted ---
+    {
+        // High-mode (ratio >= 4) energy share in the attack,
+        // tine model, same strike at C2 and C4.
+        const float ratios[] = { 1.0f, 2.0f, 3.01f, 4.16f, 6.27f, 9.40f, 13.90f, 19.70f };
+        double share[2] = { 0, 0 };
+        double highLevel[2] = { 0, 0 };
+        for (int i = 0; i < 2; ++i)
+        {
+            const int note = i == 0 ? 36 : 60;   // C2, C4
+            const double f0 = 440.0 * std::pow (2.0, (note - 69) / 12.0);
+            keisoplug::PluginDSP dsp; dsp.prepare (SR, 512);
+            auto params = baseParams (0);
+            params.noise = 0; params.pickup = 0; params.body = 0;
+            settleDSP (dsp, params);
+            dsp.noteOn (note, 0.85f, params);
+            auto a = renderDSP (dsp, params, 0.4);
+            double total = 0, high = 0;
+            for (float ratio : ratios)
+            {
+                const double amp = goertzel (a.l, 0.01, 0.11, f0 * ratio);
+                total += amp * amp;
+                if (ratio >= 4.0f) high += amp * amp;
+            }
+            share[i] = total > 0 ? high / total : 0;
+            highLevel[i] = std::sqrt (high);
+        }
+        info ("tine high-mode energy share C2", share[0]);
+        info ("tine high-mode energy share C4", share[1]);
+        info ("tine high-mode level C2/C4", highLevel[0] / highLevel[1]);
+        // The share also moves with the fundamental taper and
+        // the slower low decay, so it gets a loose bound; the
+        // excitation corner keeps it in the same few-percent
+        // range as C4 instead of dominating the tone.
+        // Second pass: the fundamental itself is tapered more,
+        // so the share rises even though the absolute high-mode
+        // level is unchanged; bound is loosened accordingly.
+        check (share[0] < 0.05 && share[0] < share[1] * 3.0,
+               "low register: high-mode share at C2 stays small");
+    }
+    {
+        // High mode (ratio 4.16, table T60 0.35 s) at C2 must
+        // still die quickly; the fundamental stays long.
+        keisoplug::PluginDSP dsp; dsp.prepare (SR, 512);
+        auto params = baseParams (0);
+        params.noise = 0; params.pickup = 0; params.body = 0;
+        settleDSP (dsp, params);
+        dsp.noteOn (36, 0.85f, params);   // C2, f0 = 65.41 Hz
+        auto a = renderDSP (dsp, params, 4.2);
+        // Early windows: by 1 s this mode is >100 dB down and
+        // the measurement would only see spectral leakage.
+        const double h1 = goertzel (a.l, 0.02, 0.12, 65.41 * 4.16);
+        const double h2 = goertzel (a.l, 0.22, 0.32, 65.41 * 4.16);
+        const double highT60 = 6.9078 * 0.2 / std::log (h1 / h2);
+        info ("tine ratio-4.16 mode T60 at C2 (table 0.35)", highT60);
+        check (highT60 > 0.1 && highT60 < 0.55,
+               "low register: high mode T60 at C2 stays short");
+        const double f1 = goertzel (a.l, 0.1, 0.9, 65.41);
+        const double f2 = goertzel (a.l, 3.1, 3.9, 65.41);
+        const double fundT60 = 6.9078 * 3.0 / std::log (f1 / f2);
+        info ("tine fundamental T60 at C2", fundT60);
+        // Long, but settling sooner than the first pass
+        // (10.9 s): the low fundamental sustain was dragging.
+        check (fundT60 > 7.0 && fundT60 < 10.0,
+               "low register: fundamental T60 at C2 long but settling");
+    }
+    {
+        // Fundamental lift: same strike, C2 fundamental level
+        // relative to C4 (both after the attack settles).
+        double fund[2] = { 0, 0 };
+        for (int i = 0; i < 2; ++i)
+        {
+            const int note = i == 0 ? 36 : 60;
+            const double f0 = 440.0 * std::pow (2.0, (note - 69) / 12.0);
+            keisoplug::PluginDSP dsp; dsp.prepare (SR, 512);
+            auto params = baseParams (0);
+            params.noise = 0; params.pickup = 0; params.body = 0;
+            settleDSP (dsp, params);
+            dsp.noteOn (note, 0.85f, params);
+            auto a = renderDSP (dsp, params, 0.6);
+            fund[i] = goertzel (a.l, 0.1, 0.5, f0);
+        }
+        info ("tine fundamental level C2/C4", fund[0] / fund[1]);
+        // Present but not excessive: the taper, beating partner
+        // and slower decay roughly cancel out.
+        check (fund[0] > fund[1] * 0.8 && fund[0] < fund[1] * 1.6,
+               "low register: fundamental at C2 present, not excessive");
+    }
+    {
+        // Sub-fundamental energy: with the pickup bark active,
+        // energy well below the fundamental (5-40 Hz at C2)
+        // must stay a small fraction of the fundamental - the
+        // output high-pass removes the envelope wobble.
+        keisoplug::PluginDSP dsp; dsp.prepare (SR, 512);
+        auto params = baseParams (0);   // Stage-like, pickup 40
+        params.noise = 0;
+        settleDSP (dsp, params);
+        dsp.noteOn (36, 0.9f, params);   // C2
+        auto a = renderDSP (dsp, params, 1.6);
+        const double fundAmp = goertzel (a.l, 0.1, 1.1, 65.41);
+        double subEnergy = 0;
+        for (double f = 5.0; f <= 40.0; f += 5.0)
+        {
+            const double amp = goertzel (a.l, 0.1, 1.1, f);
+            subEnergy += amp * amp;
+        }
+        const double subRatio = subEnergy / (fundAmp * fundAmp);
+        info ("sub-40Hz energy / fundamental energy at C2", subRatio);
+        check (subRatio < 0.02,
+               "low register: sub-fundamental energy is small");
+        check (a.finite && a.peak < 1.5,
+               "low register: single low note peak is bounded");
+    }
+    {
+        // Per-model low taper: at C2 the small instruments
+        // (kalimba, music box) must thin out clearly more
+        // than the electric piano, relative to their own C4.
+        double ratioByModel[8] = {};
+        for (int model : { 0, 2, 3, 4, 5, 6, 7 })
+        {
+            double fund[2] = { 0, 0 };
+            for (int i = 0; i < 2; ++i)
+            {
+                const int note = i == 0 ? 36 : 60;
+                const double f0 = 440.0 * std::pow (2.0, (note - 69) / 12.0);
+                keisoplug::PluginDSP dsp; dsp.prepare (SR, 512);
+                auto params = baseParams (model);
+                params.noise = 0; params.pickup = 0;
+                settleDSP (dsp, params);
+                dsp.noteOn (note, 0.85f, params);
+                auto a = renderDSP (dsp, params, 0.6);
+                fund[i] = goertzel (a.l, 0.1, 0.5, f0);
+            }
+            ratioByModel[model] = fund[1] > 0 ? fund[0] / fund[1] : 0;
+            info ((juce::String ("fundamental C2/C4: ")
+                   + keisoplug::PluginDSP::getModelName (model)).toRawUTF8(),
+                  ratioByModel[model]);
+        }
+        check (ratioByModel[4] < ratioByModel[0] * 0.6,
+               "low taper: kalimba thins at C2 more than tine");
+        check (ratioByModel[5] < ratioByModel[0] * 0.6,
+               "low taper: music box thins at C2 more than tine");
+        check (ratioByModel[6] < ratioByModel[0] * 0.7,
+               "low taper: glockenspiel thins at C2 more than tine");
+        check (ratioByModel[2] > ratioByModel[5],
+               "low taper: marimba keeps more low fundamental than music box");
+        // Second pass absolute bounds (first pass values in
+        // brackets): small instruments nearly lose the
+        // fundamental at C2, electric piano clearly reduced.
+        check (ratioByModel[0] < 0.75,
+               "low taper: tine C2 fundamental reduced (was 0.91)");
+        check (ratioByModel[4] < 0.20,
+               "low taper: kalimba C2 fundamental nearly gone (was 0.54)");
+        check (ratioByModel[5] < 0.12,
+               "low taper: music box C2 fundamental nearly gone (was 0.32)");
+        check (ratioByModel[6] < 0.15,
+               "low taper: glockenspiel C2 fundamental nearly gone (was 0.45)");
+    }
     // --- Mallet hardness raises spectral centroid ---
     {
         double centroid[2] = { 0, 0 };
@@ -741,6 +900,99 @@ int main()
         renderProc (p, 0.05, pcUser);
         check (idx >= 0 && std::abs (getParam (p, P::malletParameterID) - 44.0f) < 0.05f,
                "program change PC40+ applies user preset");
+        p.deleteUserPreset (name);
+    }
+    // --- Modified asterisk (v1.0.2): " *" after the preset name
+    // while the settings differ from the loaded preset ---
+    {
+        P p; p.prepareToPlay (SR, 512);
+        std::unique_ptr<juce::AudioProcessorEditor> ed (p.createEditor());
+        auto* editor = static_cast<ReviModalAudioProcessorEditor*> (ed.get());
+        settle (p);
+        editor->handlePresetMenuResult (3);   // 003 Bark Stage
+        settle (p);
+        editor->refreshPresetSelectionDisplay();
+        check (editor->getPresetDisplayText() == "003: Bark Stage",
+               "asterisk: none right after loading a preset");
+        setParam (p, P::malletParameterID, 11.0f);
+        editor->refreshPresetSelectionDisplay();
+        check (editor->getPresetDisplayText() == "003: Bark Stage *",
+               "asterisk: appears after a parameter edit");
+        setParam (p, P::malletParameterID, 78.0f);   // back to preset value
+        editor->refreshPresetSelectionDisplay();
+        check (editor->getPresetDisplayText() == "003: Bark Stage",
+               "asterisk: clears when the value returns to the preset");
+        setParam (p, P::outputParameterID, -9.0f);   // Output is outside presets
+        editor->refreshPresetSelectionDisplay();
+        check (editor->getPresetDisplayText() == "003: Bark Stage",
+               "asterisk: Output-only edit does not mark modified");
+        setParam (p, P::malletParameterID, 11.0f);
+        editor->handlePresetMenuResult (3);   // re-select: re-applies
+        settle (p);
+        editor->refreshPresetSelectionDisplay();
+        check (editor->getPresetDisplayText() == "003: Bark Stage",
+               "asterisk: clears on re-selecting the same preset");
+        // A/B: B holds the clean preset, A gets edited.
+        p.copyABSlotAToB();
+        setParam (p, P::malletParameterID, 11.0f);
+        editor->refreshPresetSelectionDisplay();
+        check (editor->getPresetDisplayText() == "003: Bark Stage *",
+               "asterisk: edited A slot is marked");
+        p.setActiveABSlot (1);
+        editor->refreshPresetSelectionDisplay();
+        check (editor->getPresetDisplayText() == "003: Bark Stage",
+               "asterisk: clean B slot is unmarked");
+        p.setActiveABSlot (0);
+        editor->refreshPresetSelectionDisplay();
+        check (editor->getPresetDisplayText() == "003: Bark Stage *",
+               "asterisk: switching back to edited A marks again");
+        // Project reload: modified state keeps the asterisk,
+        // clean state does not (fresh processor + editor).
+        juce::MemoryBlock modifiedState; p.getStateInformation (modifiedState);
+        {
+            P p2; p2.prepareToPlay (SR, 512);
+            p2.setStateInformation (modifiedState.getData(), (int) modifiedState.getSize());
+            std::unique_ptr<juce::AudioProcessorEditor> ed2 (p2.createEditor());
+            auto* editor2 = static_cast<ReviModalAudioProcessorEditor*> (ed2.get());
+            check (editor2->getPresetDisplayText() == "003: Bark Stage *",
+                   "asterisk: project reload with edits shows it");
+        }
+        p.setActiveABSlot (1);   // clean settings again
+        juce::MemoryBlock cleanState; p.getStateInformation (cleanState);
+        {
+            P p2; p2.prepareToPlay (SR, 512);
+            p2.setStateInformation (cleanState.getData(), (int) cleanState.getSize());
+            std::unique_ptr<juce::AudioProcessorEditor> ed2 (p2.createEditor());
+            auto* editor2 = static_cast<ReviModalAudioProcessorEditor*> (ed2.get());
+            check (editor2->getPresetDisplayText() == "003: Bark Stage",
+                   "asterisk: project reload without edits has none");
+        }
+    }
+    {
+        // User presets: load / edit / save-overwrite display.
+        const juce::String name = "ReviModal Self Test";
+        keisoplug::deleteUserPreset (name);
+        P p; p.prepareToPlay (SR, 512);
+        settle (p);
+        setParam (p, P::malletParameterID, 44.0f);
+        p.saveUserPreset (name);
+        std::unique_ptr<juce::AudioProcessorEditor> ed (p.createEditor());
+        auto* editor = static_cast<ReviModalAudioProcessorEditor*> (ed.get());
+        const int userId = 1000 + p.getUserPresetNames().indexOf (name);
+        setParam (p, P::malletParameterID, 9.0f);
+        editor->applyPresetMenuChoice (userId);
+        check (editor->getPresetDisplayText() == "User: " + name,
+               "asterisk: none right after loading a user preset");
+        setParam (p, P::malletParameterID, 20.0f);
+        editor->refreshPresetSelectionDisplay();
+        check (editor->getPresetDisplayText() == "User: " + name + " *",
+               "asterisk: user preset edit is marked");
+        // Saving over the current user preset (the save flow
+        // calls rebuildPresetMenu afterwards) clears it.
+        p.saveUserPreset (name);
+        editor->rebuildPresetMenu();
+        check (editor->getPresetDisplayText() == "User: " + name,
+               "asterisk: none right after saving a user preset");
         p.deleteUserPreset (name);
     }
     // --- PANIC stops everything ---
