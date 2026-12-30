@@ -543,7 +543,131 @@ int main()
             maxDiff = std::max (maxDiff, (double) std::abs (a.l[i] - a.l[i - 1]));
         info ("re-strike max sample diff", maxDiff);
         check (dsp.getActiveVoiceCount() == 1, "re-strike leaves one voice");
+        check (dsp.getPeakVoiceCount() == 2, "peak counts the fading re-struck voice too");
         check (a.finite && maxDiff < 0.25, "re-strike has no click step");
+    }
+    // --- Same-note re-strike, weak over strong (v1.0.6): the
+    // old voice must survive a softer re-strike instead of
+    // being faded away in ~7 ms, which halved the RMS when a
+    // strong pedal-held note was re-struck weakly. ---
+    {
+        keisoplug::PluginDSP dsp; dsp.prepare (SR, 512);
+        auto params = baseParams (0);
+        settleDSP (dsp, params);
+        dsp.setPedal (true, params);
+        dsp.noteOn (48, 1.0f, params);            // C3, strong
+        auto before = renderDSP (dsp, params, 0.5);
+        const double rmsBefore = rmsRange (before.l, 0.3, 0.5);
+        dsp.noteOn (48, 0.3f, params);            // same note, weak
+        auto after = renderDSP (dsp, params, 0.3);
+        const double rmsAfter = rmsRange (after.l, 0.05, 0.25);
+        double maxDiff = 0;
+        for (size_t i = 1; i < after.l.size(); ++i)
+            maxDiff = std::max (maxDiff, (double) std::abs (after.l[i] - after.l[i - 1]));
+        info ("weak re-strike RMS before", rmsBefore);
+        info ("weak re-strike RMS after", rmsAfter);
+        info ("weak re-strike RMS ratio after/before", rmsAfter / rmsBefore);
+        info ("weak re-strike max sample diff", maxDiff);
+        check (dsp.getActiveVoiceCount() == 2,
+               "weak re-strike keeps the strong old voice");
+        check (rmsAfter > rmsBefore * 0.8,
+               "weak re-strike does not drop the sustain level");
+        check (after.finite && maxDiff < 0.25,
+               "weak re-strike overlap has no click step");
+        check (dsp.getVoiceStealCount() == 0,
+               "weak re-strike causes no voice steal");
+        // Phase sweep: the same weak re-strike at ten sustain
+        // timings (the fundamental period at C3 is ~7.6 ms, so
+        // this covers every relative phase). Phase-aligned
+        // modes must never cancel into a level drop.
+        double minRatio = 1.0e9;
+        for (int step = 0; step < 10; ++step)
+        {
+            keisoplug::PluginDSP sweep; sweep.prepare (SR, 512);
+            settleDSP (sweep, params);
+            sweep.setPedal (true, params);
+            sweep.noteOn (48, 1.0f, params);
+            auto pre = renderDSP (sweep, params, 0.30 + step * 0.01);
+            const double preRms = rmsRange (pre.l, (double) pre.l.size() / SR - 0.1,
+                                            (double) pre.l.size() / SR);
+            sweep.noteOn (48, 0.3f, params);
+            auto post = renderDSP (sweep, params, 0.3);
+            minRatio = std::min (minRatio, rmsRange (post.l, 0.05, 0.25) / preRms);
+        }
+        info ("weak re-strike phase-sweep min RMS ratio", minRatio);
+        check (minRatio > 0.85,
+               "weak re-strike never phase-cancels (10 timings)");
+    }
+    // --- Same-note re-strike, strong over weak (v1.0.6): the
+    // old voice fades over ~40 ms (not ~7 ms), so it is still
+    // present shortly after the re-strike and gone later. ---
+    {
+        keisoplug::PluginDSP dsp; dsp.prepare (SR, 512);
+        auto params = baseParams (0); params.noise = 0; params.pickup = 0;
+        settleDSP (dsp, params);
+        dsp.noteOn (60, 0.3f, params);
+        renderDSP (dsp, params, 0.3);
+        dsp.noteOn (60, 1.0f, params);
+        renderDSP (dsp, params, 0.025);
+        check (dsp.getActiveVoiceCount() == 2,
+               "strong re-strike: old voice still fading at 25 ms");
+        renderDSP (dsp, params, 0.2);
+        check (dsp.getActiveVoiceCount() == 1,
+               "strong re-strike: old voice gone after the fade");
+    }
+    // --- Same-note accumulation cap (v1.0.6): a descending
+    // velocity staircase under the pedal keeps old voices, but
+    // same-note voices must not pile up without bound. ---
+    {
+        keisoplug::PluginDSP dsp; dsp.prepare (SR, 512);
+        auto params = baseParams (0);
+        settleDSP (dsp, params);
+        dsp.setPedal (true, params);
+        // Rapid descending velocities: each new strike is
+        // weaker than the still-fresh old voices, so they are
+        // kept - until the cap fades the quietest excess.
+        bool capped = true;
+        for (float vel : { 1.0f, 0.8f, 0.64f, 0.51f, 0.41f, 0.33f, 0.26f, 0.21f })
+        {
+            dsp.noteOn (48, vel, params);
+            renderDSP (dsp, params, 0.03);
+            // 4 kept/new plus at most one excess voice still
+            // in its 40 ms fade.
+            if (dsp.getActiveVoiceCount() > 5) capped = false;
+        }
+        renderDSP (dsp, params, 0.15);
+        info ("descending staircase same-note voices",
+              (double) dsp.getActiveVoiceCount());
+        info ("descending staircase peak voices",
+              (double) dsp.getPeakVoiceCount());
+        check (dsp.getPeakVoiceCount() >= 4,
+               "descending staircase really stacks kept voices");
+        check (capped && dsp.getActiveVoiceCount() <= 4,
+               "same-note voices cap at 4 under the pedal");
+        check (dsp.getVoiceStealCount() == 0,
+               "same-note cap causes no voice steal");
+    }
+    // --- Release-tail acceleration (v1.0.6): music box has a
+    // very weak damper, so re-striking used to stack tails
+    // (16 hits at 250 ms intervals peaked at 14 voices). The
+    // old tail now decays faster on each re-strike. ---
+    {
+        keisoplug::PluginDSP dsp; dsp.prepare (SR, 512);
+        auto params = baseParams (5);   // Music Box
+        settleDSP (dsp, params);
+        for (int hit = 0; hit < 16; ++hit)
+        {
+            dsp.noteOn (60, 0.85f, params);
+            renderDSP (dsp, params, 0.125);
+            dsp.noteOff (60, params);
+            renderDSP (dsp, params, 0.125);
+        }
+        info ("music box same-note peak voices (16 hits)",
+              (double) dsp.getPeakVoiceCount());
+        check (dsp.getPeakVoiceCount() <= 6,
+               "release tails are accelerated on re-strike (peak <= 6)");
+        check (dsp.getVoiceStealCount() == 0,
+               "tail acceleration causes no voice steal");
     }
     // --- Voice stealing caps at 32 ---
     {
@@ -554,6 +678,14 @@ int main()
         auto a = renderDSP (dsp, params, 0.2);
         check (dsp.getActiveVoiceCount() == 32, "40 notes -> 32 voices (stealing)");
         check (a.finite, "32-voice render is finite");
+        // Voice diagnostics (v1.0.6): peak pins at the cap and
+        // every note past it counts as a steal; reset clears
+        // steals and restarts the peak from the current count.
+        check (dsp.getPeakVoiceCount() == 32, "peak voice count pins at 32");
+        check (dsp.getVoiceStealCount() == 8, "40 notes -> 8 steals counted");
+        dsp.resetVoiceDiagnostics();
+        check (dsp.getVoiceStealCount() == 0 && dsp.getPeakVoiceCount() == 32,
+               "diagnostics reset clears steals, peak restarts at current");
     }
     // --- Pickup bark: harmonics up on EP, no effect on marimba ---
     {
