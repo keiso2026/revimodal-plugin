@@ -44,7 +44,7 @@ Formats: VST3 / AU / Standalone (JUCE 8.0.10).
 Minimum macOS: Intel 10.13 or later / Apple Silicon 11 or later
 (deployment target 10.13, verified with vtool after a Mac build).
 
-Status: v1.0.5 source implemented, Mac build pending a separate instruction (v1.0.0, v1.0.2 and v1.0.4 were built; v1.0.0 and v1.0.2 confirmed in a DAW). See SPEC.md and PROGRESS.md.
+Status: v1.0.6 source implemented, Mac build pending a separate instruction (v1.0.0, v1.0.2, v1.0.4 and v1.0.5 were built; v1.0.0 and v1.0.2 confirmed in a DAW). See SPEC.md and PROGRESS.md.
 
 ## 手順
 
@@ -113,6 +113,27 @@ done
 3. MIDIキーボードで発音すること、モデル切替ボタン8種、強弱（ベロシティ）で明るさが変わること、サスティンペダル、ピッチベンド、プリセット切替と再選択、A/B比較、PANICボタンを確認してください
 
 ## Changelog
+
+### v1.0.6
+
+- Voice-count readout in the middle of the preset row:
+  "Voices n / 32    Peak p    Steals s". It shows the
+  current polyphony, the highest count reached, and how
+  many voices had to be stolen because all 32 were busy
+  (the direct evidence that polyphony ran out). The text
+  turns amber-red at the cap or after any steal; clicking
+  the readout resets peak and steals so a fresh passage
+  can be measured. The 32-voice limit itself is unchanged.
+- Same-note re-strike rework: a soft re-strike over a
+  still-louder held / pedal-held note now keeps the old
+  voice ringing underneath (capped at 4 same-note voices)
+  instead of fading it away in ~7 ms, which used to halve
+  the sustain level; the new modes start in phase with
+  the old vibration so the near-pure fundamental cannot
+  phase-cancel. An old voice at or below the new strike
+  level fades over ~40 ms, and release tails decay faster
+  on each re-strike so weak-damper models (music box)
+  stop stacking tails and eating polyphony.
 
 ### v1.0.5
 
