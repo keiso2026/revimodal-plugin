@@ -9,7 +9,7 @@
 cmake_minimum_required(VERSION 3.22)
 # Deployment target MUST be set before project() (standing rule).
 set(CMAKE_OSX_DEPLOYMENT_TARGET "10.13" CACHE STRING "Minimum macOS version")
-project(ReviModal VERSION 1.0.4)
+project(ReviModal VERSION 1.0.5)
 include(FetchContent)
 FetchContent_Declare(JUCE GIT_REPOSITORY https://github.com/juce-framework/JUCE.git GIT_TAG 8.0.10 GIT_SHALLOW TRUE)
 FetchContent_MakeAvailable(JUCE)
@@ -35,10 +35,10 @@ target_link_libraries(ReviModal PRIVATE juce::juce_audio_utils juce::juce_audio_
 # -DREVIMODAL_BUILD_TESTS=ON and run the produced console app.
 option(REVIMODAL_BUILD_TESTS "Build the DSP test harness" OFF)
 if(REVIMODAL_BUILD_TESTS)
-    juce_add_console_app(ReviModalTest PRODUCT_NAME "ReviModalTest" VERSION 1.0.4)
+    juce_add_console_app(ReviModalTest PRODUCT_NAME "ReviModalTest" VERSION 1.0.5)
     juce_generate_juce_header(ReviModalTest)
     target_sources(ReviModalTest PRIVATE Test/TestMain.cpp Source/PluginProcessor.cpp Source/PluginEditor.cpp Source/ParameterSnapshot.h Source/PluginDSP.h)
-    target_compile_definitions(ReviModalTest PRIVATE JUCE_WEB_BROWSER=0 JUCE_USE_CURL=0 JucePlugin_Name="ReviModal" JucePlugin_Desc="Modal percussion and electric piano instrument" JucePlugin_Manufacturer="keiso" JucePlugin_ManufacturerCode=0x4b656973 JucePlugin_PluginCode=0x52564D44 JucePlugin_VersionString="1.0.4")
+    target_compile_definitions(ReviModalTest PRIVATE JUCE_WEB_BROWSER=0 JUCE_USE_CURL=0 JucePlugin_Name="ReviModal" JucePlugin_Desc="Modal percussion and electric piano instrument" JucePlugin_Manufacturer="keiso" JucePlugin_ManufacturerCode=0x4b656973 JucePlugin_PluginCode=0x52564D44 JucePlugin_VersionString="1.0.5")
     target_link_libraries(ReviModalTest PRIVATE juce::juce_audio_utils juce::juce_audio_processors juce::juce_dsp juce::juce_gui_basics PUBLIC juce::juce_recommended_config_flags juce::juce_recommended_warning_flags)
 endif()
 
@@ -49,9 +49,9 @@ endif()
 # clipped labels (standing rule, 2026-12-07).
 option(REVIMODAL_BUILD_CAPTURE "Build the UI capture tool" OFF)
 if(REVIMODAL_BUILD_CAPTURE)
-    juce_add_console_app(ReviModalCapture PRODUCT_NAME "ReviModalCapture" VERSION 1.0.4)
+    juce_add_console_app(ReviModalCapture PRODUCT_NAME "ReviModalCapture" VERSION 1.0.5)
     juce_generate_juce_header(ReviModalCapture)
     target_sources(ReviModalCapture PRIVATE Tools/CaptureMain.cpp Source/PluginProcessor.cpp Source/PluginEditor.cpp Source/ParameterSnapshot.h Source/PluginDSP.h)
-    target_compile_definitions(ReviModalCapture PRIVATE JUCE_WEB_BROWSER=0 JUCE_USE_CURL=0 JucePlugin_Name="ReviModal" JucePlugin_Desc="Modal percussion and electric piano instrument" JucePlugin_Manufacturer="keiso" JucePlugin_ManufacturerCode=0x4b656973 JucePlugin_PluginCode=0x52564D44 JucePlugin_VersionString="1.0.4")
+    target_compile_definitions(ReviModalCapture PRIVATE JUCE_WEB_BROWSER=0 JUCE_USE_CURL=0 JucePlugin_Name="ReviModal" JucePlugin_Desc="Modal percussion and electric piano instrument" JucePlugin_Manufacturer="keiso" JucePlugin_ManufacturerCode=0x4b656973 JucePlugin_PluginCode=0x52564D44 JucePlugin_VersionString="1.0.5")
     target_link_libraries(ReviModalCapture PRIVATE juce::juce_audio_utils juce::juce_audio_processors juce::juce_dsp juce::juce_gui_basics PUBLIC juce::juce_recommended_config_flags juce::juce_recommended_warning_flags)
 endif()

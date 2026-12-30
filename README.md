@@ -44,7 +44,7 @@ Formats: VST3 / AU / Standalone (JUCE 8.0.10).
 Minimum macOS: Intel 10.13 or later / Apple Silicon 11 or later
 (deployment target 10.13, verified with vtool after a Mac build).
 
-Status: v1.0.4 source implemented, Mac build pending a separate instruction (v1.0.0 and v1.0.2 were built and confirmed in a DAW). See SPEC.md and PROGRESS.md.
+Status: v1.0.5 source implemented, Mac build pending a separate instruction (v1.0.0, v1.0.2 and v1.0.4 were built; v1.0.0 and v1.0.2 confirmed in a DAW). See SPEC.md and PROGRESS.md.
 
 ## 手順
 
@@ -113,6 +113,20 @@ done
 3. MIDIキーボードで発音すること、モデル切替ボタン8種、強弱（ベロシティ）で明るさが変わること、サスティンペダル、ピッチベンド、プリセット切替と再選択、A/B比較、PANICボタンを確認してください
 
 ## Changelog
+
+### v1.0.5
+
+- Electric-piano sustain rework (chosen by a listening
+  comparison against a commercial physical-model electric
+  piano): the two-stage fundamental decay is rebalanced
+  (fast 25 % at T60 x0.20, slow 75 % at T60 x1.35) so the
+  level no longer drops away after the attack; high modes
+  ring 1.8x longer and the excitation corner is 1.6x higher
+  so harmonics remain in the sustain; integer harmonics are
+  partly restored; the body mode is reduced to 0.55x to tame
+  the low end; a beating partner (at least 10 %) is kept
+  across the whole range so the sustain undulates slightly.
+  The PROTOTYPE trial panel is unchanged.
 
 ### v1.0.4
 
