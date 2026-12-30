@@ -398,8 +398,13 @@ private:
         // below C4 (about -1.2 octaves per octave), so low notes
         // excite their high modes relatively less instead of
         // passing them all under a fixed absolute corner.
+        // v1.0.5: electric pianos get a 1.6x higher corner so
+        // more harmonics survive into the sustain (a listening
+        // comparison found the sustain too plain / harmonic-poor
+        // after the v1.0.4 integer-harmonic cut).
         const float exciteFc = 900.0f * std::exp (2.6f * hardness) * (1.8f / def.contactMs)
-                             * juce::jmax (0.15f, std::pow (2.0f, -1.2f * octavesBelowC4));
+                             * juce::jmax (0.15f, std::pow (2.0f, -1.2f * octavesBelowC4))
+                             * (def.pickup ? 1.6f : 1.0f);
         // Strike position along the bar: 0.5 = centre, 0.08 = edge.
         const float strikeX = 0.5f - 0.42f * juce::jlimit (0.0f, 1.0f, params.strike / 100.0f);
         const float pitchDecay = std::pow (2.0f, -(float) (midiNote - 60) / 12.0f * def.decayPitchExp);
@@ -510,35 +515,50 @@ private:
                 // after the strike plus a slower tail. A single
                 // exponential read as a plucked string in
                 // listening checks; the real decay settles in
-                // two stages. Fast 48 % at T60 x0.14, slow
-                // 62 % at T60 x1.18 (chosen by comparison).
-                addMode (md.ratio, md.gain * 0.48f, md.t60 * 0.14f,
+                // two stages. v1.0.5 rebalance after a sustain
+                // comparison: fast 25 % at T60 x0.20, slow 75 %
+                // at T60 x1.35, so the level no longer drops
+                // away right after the attack.
+                addMode (md.ratio, md.gain * 0.25f, md.t60 * 0.20f,
                          md.shape, md.velSens, true);
-                addMode (md.ratio, md.gain * 0.62f, md.t60 * 1.18f,
+                addMode (md.ratio, md.gain * 0.75f, md.t60 * 1.35f,
                          md.shape, md.velSens, true);
             }
             else
-                addMode (md.ratio, md.gain, md.t60, md.shape, md.velSens,
+                // v1.0.5: electric-piano high modes ring 1.8x
+                // longer so harmonics remain in the sustain.
+                addMode (md.ratio, md.gain,
+                         md.t60 * ((def.pickup && md.ratio > 1.01f) ? 1.8f : 1.0f),
+                         md.shape, md.velSens,
                          md.ratio <= 1.01f, md.ratio < 0.75f ? 0.3f : 1.0f);
         }
         // Beating partner for the fundamental on low notes: a
         // second fundamental a few cents sharp, faded in below
         // C4 (20 % of the fundamental at C2), so long low tones
         // slowly breathe instead of sitting perfectly still.
+        // v1.0.5: electric pianos keep at least 10 % across the
+        // whole range (with the slow component's T60), so the
+        // sustain undulates a little instead of sitting flat.
         // One extra mode per voice, well inside the 16 cap.
-        if (lowAmount > 0.01f)
+        const float beatAmount = def.pickup
+            ? juce::jmax (0.10f, 0.20f * lowAmount)
+            : 0.20f * lowAmount;
+        if (beatAmount > 0.01f)
             for (int i = 0; i < def.numModes; ++i)
                 if (std::abs (def.modes[i].ratio - 1.0f) < 0.01f)
                 {
                     const auto& md = def.modes[i];
                     addMode (md.ratio * std::pow (2.0f, 9.0f / 1200.0f),
-                             md.gain * 0.20f * lowAmount, md.t60,
+                             md.gain * beatAmount,
+                             md.t60 * (def.pickup ? 1.35f : 1.0f),
                              md.shape, md.velSens, true);
                     break;
                 }
         // Body / resonator support mode (tube, tone bar, box).
+        // v1.0.5: electric-piano body mode at 0.55x - the low
+        // end was still excessive in the sustain comparison.
         const float bodyGain = def.bodyGain * juce::jlimit (0.0f, 1.0f, params.body / 100.0f)
-                             * bodyTaper;
+                             * bodyTaper * (def.pickup ? 0.55f : 1.0f);
         if (bodyGain > 0.001f)
             addMode (def.bodyRatio, bodyGain, def.bodyT60, 1.0f, 0.0f, true);
         v.numModes = count;
@@ -792,8 +812,8 @@ namespace modalmodels
 {
 inline const ModeDef tineModes[] = {
     { 1.00f, 1.00f, 7.0f, 0.0f, 1.0f },
-    { 2.00f, 0.06f, 2.5f, 0.3f, 2.0f },
-    { 3.01f, 0.03f, 1.2f, 0.5f, 3.0f },
+    { 2.00f, 0.10f, 2.5f, 0.3f, 2.0f },
+    { 3.01f, 0.05f, 1.2f, 0.5f, 3.0f },
     { 4.16f, 0.45f, 0.35f, 0.8f, 4.0f },
     { 6.27f, 0.38f, 0.22f, 0.9f, 5.0f },
     { 9.40f, 0.18f, 0.12f, 1.0f, 6.0f },
@@ -802,9 +822,9 @@ inline const ModeDef tineModes[] = {
 };
 inline const ModeDef reedModes[] = {
     { 1.00f, 1.00f, 4.5f, 0.0f, 1.0f },
-    { 2.00f, 0.12f, 1.8f, 0.3f, 2.0f },
-    { 3.00f, 0.07f, 0.9f, 0.5f, 3.0f },
-    { 4.02f, 0.06f, 0.5f, 0.7f, 4.0f },
+    { 2.00f, 0.18f, 1.8f, 0.3f, 2.0f },
+    { 3.00f, 0.11f, 0.9f, 0.5f, 3.0f },
+    { 4.02f, 0.09f, 0.5f, 0.7f, 4.0f },
     { 5.43f, 0.30f, 0.28f, 0.9f, 5.0f },
     { 7.90f, 0.18f, 0.15f, 1.0f, 6.0f },
     { 11.20f, 0.09f, 0.08f, 1.0f, 7.0f },
