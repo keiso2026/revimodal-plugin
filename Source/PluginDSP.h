@@ -3,6 +3,7 @@
 #include <array>
 #include <cmath>
 #include <complex>
+#include <atomic>
 
 // =====================================================================
 // ReviModal DSP core: modal synthesis of struck resonators.
@@ -120,14 +121,26 @@ public:
         lastCoeffDamping = -1.0f;
         lastEqBody = -1.0f;
         lastEqModel = -1;
+        activeVoiceCount.store (0);
+        peakVoiceCount.store (0);
+        voiceStealCount.store (0);
     }
 
     int getLatencySamples() const { return 0; }
-    int getActiveVoiceCount() const
+    // Voice-count diagnostics (v1.0.6): published to atomics by
+    // the audio thread so the editor can display current / peak
+    // polyphony and how often stealing had to happen, without
+    // ever scanning the voice array from the message thread.
+    int getActiveVoiceCount() const { return activeVoiceCount.load(); }
+    int getPeakVoiceCount() const { return peakVoiceCount.load(); }
+    int getVoiceStealCount() const { return voiceStealCount.load(); }
+    // Editor click: peak restarts from the current count and
+    // the steal counter clears, so a fresh passage can be
+    // measured on its own.
+    void resetVoiceDiagnostics()
     {
-        int n = 0;
-        for (const auto& v : voices) if (v.active) ++n;
-        return n;
+        peakVoiceCount.store (activeVoiceCount.load());
+        voiceStealCount.store (0);
     }
 
     void setPitchBendSemitones (float semis) { bendTarget = juce::jlimit (-2.0f, 2.0f, semis); }
@@ -149,19 +162,106 @@ public:
         const float vel = juce::jlimit (0.01f, 1.0f, velocity01);
         const float sens = juce::jlimit (0.0f, 1.0f, params.velSens / 100.0f);
 
-        // Re-striking the same note: fade the old voice out over
-        // ~7 ms instead of cutting it (no click, no phase reset).
+        // Re-striking the same note (v1.0.6 rework). The old
+        // behaviour faded every held / pedal-held old voice in
+        // ~7 ms, so a soft re-strike over a strong pedal-held
+        // note halved the sustain level almost instantly -
+        // generated accompaniment data, written assuming the
+        // old sound rings on under the new one, read as the
+        // note unnaturally vanishing. Now:
+        //  - an old voice still louder than the new strike is
+        //    kept ringing under it (sampled-instrument-like),
+        //    capped at 4 same-note voices so a descending
+        //    velocity staircase cannot pile up without bound;
+        //  - an old voice at or below the new strike level
+        //    fades over ~40 ms instead of ~7 ms, softening
+        //    the level step while still clearing the way;
+        //  - a release tail (damper already falling) decays
+        //    faster on each re-strike, so weak-damper models
+        //    stop stacking tails and eating polyphony.
+        // Levels are compared in strike-amplitude units: the
+        // old voice's current RMS-like mode level relative to
+        // its own initial level, scaled by the amplitude it was
+        // struck with, against the new strike's amplitude
+        // (the same velocity curve initVoice applies).
+        const float newAmp = (1.0f - sens) * 0.72f
+                           + sens * std::pow (vel, 1.45f);
+        constexpr float restrikeFadeRate = 173.0f; // -60 dB in ~40 ms
+        constexpr int maxSameNoteVoices = 4;       // including the new one
+        // Held / pedal-held old voices, strongest first, so
+        // the cap keeps the loudest ones.
+        std::array<Voice*, maxVoices> heldOld {};
+        int numHeldOld = 0;
         for (auto& v : voices)
             if (v.active && v.note == midiNote && (v.held || v.pedalHeld))
+                heldOld[(size_t) numHeldOld++] = &v;
+        auto currentAmp = [] (const Voice& v)
+        {
+            return v.initialLevel > 0.0f
+                 ? v.strikeAmp * v.level / v.initialLevel : 0.0f;
+        };
+        for (int i = 0; i < numHeldOld; ++i)
+            for (int j = i + 1; j < numHeldOld; ++j)
+                if (currentAmp (*heldOld[(size_t) j])
+                    > currentAmp (*heldOld[(size_t) i]))
+                    std::swap (heldOld[(size_t) i], heldOld[(size_t) j]);
+        int kept = 0;
+        for (int i = 0; i < numHeldOld; ++i)
+        {
+            auto& v = *heldOld[(size_t) i];
+            if (newAmp < currentAmp (v) && kept < maxSameNoteVoices - 1)
+            {
+                ++kept;   // rings on under the new strike; its
+                          // held / pedal state is unchanged, so
+                          // note-off and pedal-up still damp it
+            }
+            else
             {
                 v.held = false; v.pedalHeld = false;
-                v.fadeRate = juce::jmax (v.fadeRate, 990.0f); // -60 dB in ~7 ms
+                v.fadeRate = juce::jmax (v.fadeRate, restrikeFadeRate);
+            }
+        }
+        for (auto& v : voices)
+            if (v.active && v.note == midiNote && ! v.held && ! v.pedalHeld)
+                // Release tail: at least ~18/s (-60 dB in
+                // ~0.38 s) and 2.5x faster per re-strike, up to
+                // 60/s. A voice already fading faster (the
+                // 40 ms re-strike fade, panic) keeps its rate.
+                v.fadeRate = juce::jmax (v.fadeRate,
+                    juce::jmin (60.0f, juce::jmax (18.0f, v.fadeRate * 2.5f)));
+
+        // Phase reference from the loudest same-note old
+        // voice: the new modes start in phase with the
+        // vibration already sounding, as a hammer re-striking
+        // a moving tine adds energy to it. Without this the
+        // near-pure fundamental of the kept old voice and the
+        // new voice cancel whenever they happen to be in
+        // anti-phase - measured worse than fading the old
+        // voice out (RMS ratio 0.27 instead of 0.51).
+        std::array<std::pair<float, float>, maxModes> phaseRef {};
+        int numPhaseRef = 0;
+        const Voice* loudest = nullptr;
+        for (const auto& v : voices)
+            if (v.active && v.note == midiNote
+                && (loudest == nullptr || v.level > loudest->level))
+                loudest = &v;
+        if (loudest != nullptr)
+            for (int i = 0; i < loudest->numModes; ++i)
+            {
+                const auto& m = loudest->modes[(size_t) i];
+                phaseRef[(size_t) numPhaseRef++]
+                    = { m.ratio, std::atan2 (m.z.imag(), m.z.real()) };
             }
 
         Voice* voice = findFreeVoice();
         if (voice == nullptr)
+        {
             voice = stealQuietestVoice();
-        initVoice (*voice, midiNote, vel, sens, def, params);
+            voiceStealCount.fetch_add (1);
+        }
+        initVoice (*voice, midiNote, vel, sens, def, params,
+                   phaseRef, numPhaseRef);
+        publishVoiceCount();
     }
 
     void noteOff (int midiNote, const ModalParams& params)
@@ -259,13 +359,28 @@ public:
         for (auto& v : voices)
         {
             if (! v.active) continue;
-            float level = 0.0f;
+            // RMS-like level (root sum of squares), not the
+            // plain amplitude sum: the sum is dominated by the
+            // fast-decaying attack modes and falls far quicker
+            // than the audible sustain, which made the
+            // same-note re-strike comparison (v1.0.6) fade old
+            // voices that were still clearly ringing. The same
+            // estimate drives quietest-voice stealing.
+            float levelSq = 0.0f;
             for (int i = 0; i < v.numModes; ++i)
-                level += std::abs (v.modes[(size_t) i].z);
-            v.level = level * v.fadeGain;
-            if (v.level < 2.0e-5f && v.contactEnv < 1.0e-4f)
+                levelSq += std::norm (v.modes[(size_t) i].z);
+            v.level = std::sqrt (levelSq) * v.fadeGain;
+            // A voice faded to below -46 dB is inaudible
+            // including its contact bundle (also scaled by
+            // fadeGain), so it must not keep occupying
+            // polyphony until the contact envelope expires
+            // (~0.28 s) - that inflated the voice count after
+            // same-note re-strike fades (v1.0.6).
+            if (v.level < 2.0e-5f
+                && (v.contactEnv < 1.0e-4f || v.fadeGain < 0.005f))
                 v.active = false;
         }
+        publishVoiceCount();
     }
 
 private:
@@ -290,6 +405,12 @@ private:
         std::array<ModeState, maxModes> modes {};
         int numModes = 0;
         float level = 0.0f;
+        // Strike amplitude (velocity curve output) and the
+        // mode-level sum at strike time, so a same-note
+        // re-strike can compare the new strike against this
+        // voice's current level in the same units (v1.0.6).
+        float strikeAmp = 0.0f;
+        float initialLevel = 0.0f;
         float fadeGain = 1.0f;
         float fadeRate = 0.0f;   // extra decay, 1/s
         float fadeCoeff = 1.0f;
@@ -325,6 +446,15 @@ private:
     struct BiquadState { float x1 = 0, x2 = 0, y1 = 0, y2 = 0; };
     struct HpState { float x1 = 0, y1 = 0; };
 
+    void publishVoiceCount()
+    {
+        int n = 0;
+        for (const auto& v : voices) if (v.active) ++n;
+        activeVoiceCount.store (n);
+        if (n > peakVoiceCount.load())
+            peakVoiceCount.store (n);
+    }
+
     Voice* findFreeVoice()
     {
         for (auto& v : voices) if (! v.active) return &v;
@@ -356,7 +486,9 @@ private:
     }
 
     void initVoice (Voice& v, int midiNote, float vel, float sens,
-                    const ModelDef& def, const ModalParams& params)
+                    const ModelDef& def, const ModalParams& params,
+                    const std::array<std::pair<float, float>, maxModes>& phaseRef,
+                    int numPhaseRef)
     {
         v = Voice {};
         v.active = true;
@@ -499,6 +631,22 @@ private:
                 ? 1.31f  // 75 degrees
                 : 1.31f / (1.0f + 0.55f * juce::jmax (0.0f, std::log2 (ratio)));
             m.z = { amp * std::sin (phaseLean), -amp * std::cos (phaseLean) };
+            // Same-note re-strike (v1.0.6): if the old voice
+            // has a mode at (nearly) this ratio, start in
+            // phase with it instead - see noteOn. The split
+            // fundamental, beating partner and body mode all
+            // match the old fundamental and add constructively.
+            float bestDiff = 0.02f;   // within 2 % of the ratio
+            for (int i = 0; i < numPhaseRef; ++i)
+            {
+                const float diff = std::abs (phaseRef[(size_t) i].first / ratio - 1.0f);
+                if (diff < bestDiff)
+                {
+                    bestDiff = diff;
+                    const float phase = phaseRef[(size_t) i].second;
+                    m.z = { amp * std::cos (phase), amp * std::sin (phase) };
+                }
+            }
         };
 
         for (int i = 0; i < def.numModes; ++i)
@@ -562,7 +710,12 @@ private:
         if (bodyGain > 0.001f)
             addMode (def.bodyRatio, bodyGain, def.bodyT60, 1.0f, 0.0f, true);
         v.numModes = count;
-        v.level = 1.0f;
+        v.strikeAmp = velAmp;
+        float levelSq = 0.0f;
+        for (int i = 0; i < count; ++i)
+            levelSq += std::norm (v.modes[(size_t) i].z);
+        v.initialLevel = std::sqrt (levelSq);
+        v.level = v.initialLevel;
         updateVoiceCoefficients (v, params);
 
         // Contact-mode bundle (v1.0.3, chosen by listening
@@ -780,6 +933,9 @@ private:
 
     double sampleRate = 44100.0;
     std::array<Voice, maxVoices> voices {};
+    std::atomic<int> activeVoiceCount { 0 };
+    std::atomic<int> peakVoiceCount { 0 };
+    std::atomic<int> voiceStealCount { 0 };
     uint32_t noteCounter = 0;
     bool pedalDown = false;
     float bendSemitones = 0.0f, bendTarget = 0.0f;

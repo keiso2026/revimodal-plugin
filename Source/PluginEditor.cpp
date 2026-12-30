@@ -9,7 +9,9 @@
 //  bottom-right corner strip (y 444..458), below rowB (ends y 442).
 //  Selector row: Preset label 56+6 + trigger 230 = 292 from the
 //  left; PANIC 70 + gap8 + B26+4+copy28+4+A26 = 166 from the
-//  right; 292+166 = 458 <= 788.
+//  right; 292+166 = 458 <= 788. The free middle (x 308..638
+//  in window coords) carries the v1.0.6 voice-count readout
+//  (290 wide at x 328), so no existing control moves.
 //  Model row: 8 buttons x 94 + 7 gaps x 5 = 752+35 = 787 <= 788.
 //  RowA: 6 knobs x 131 = 786 <= 788 (2 px spare).
 //  RowB: 7 knobs x 112 = 784 <= 788 (4 px spare); OUTPUT is the
@@ -100,6 +102,16 @@ ReviModalAudioProcessorEditor::ReviModalAudioProcessorEditor (ReviModalAudioProc
     panicButton.setTooltip ("Stop all voices");
     panicButton.onClick = [this] { audioProcessor.panic(); };
     addAndMakeVisible (panicButton);
+    // Voice-count readout (v1.0.6): current / max, peak since
+    // the last reset, and how many voices had to be stolen.
+    // Steals > 0 is the direct evidence that polyphony ran
+    // out. Clicking resets peak and steals.
+    voicesButton.setColour (juce::TextButton::buttonColourId, juce::Colour (0xff241809));
+    voicesButton.setColour (juce::TextButton::textColourOffId, juce::Colour (0xffe8d5ae));
+    voicesButton.setTooltip ("Active voices / maximum, peak, and stolen voices. Click to reset peak and steals.");
+    voicesButton.onClick = [this] { audioProcessor.resetVoiceDiagnostics(); updateVoicesDisplay(); };
+    addAndMakeVisible (voicesButton);
+    updateVoicesDisplay();
     for (int i = 0; i < 8; ++i)
     {
         auto& b = modelButtons[(size_t) i];
@@ -175,8 +187,30 @@ void ReviModalAudioProcessorEditor::updateModelButtons()
         if (modelButtons[(size_t) i].getToggleState() != (i == model))
             modelButtons[(size_t) i].setToggleState (i == model, juce::dontSendNotification);
 }
+void ReviModalAudioProcessorEditor::updateVoicesDisplay()
+{
+    const int current = audioProcessor.getActiveVoiceCount();
+    const int peak = audioProcessor.getPeakVoiceCount();
+    const int steals = audioProcessor.getVoiceStealCount();
+    const auto text = "Voices " + juce::String (current)
+                    + " / " + juce::String (ReviModalAudioProcessor::maxVoices)
+                    + "    Peak " + juce::String (peak)
+                    + "    Steals " + juce::String (steals);
+    if (text != lastVoicesText)
+    {
+        lastVoicesText = text;
+        voicesButton.setButtonText (text);
+        // At the cap (or after any steal) the readout turns
+        // amber-red so running out is visible at a glance.
+        voicesButton.setColour (juce::TextButton::textColourOffId,
+                                (current >= ReviModalAudioProcessor::maxVoices || steals > 0)
+                                    ? juce::Colour (0xffff9a66)
+                                    : juce::Colour (0xffe8d5ae));
+    }
+}
 void ReviModalAudioProcessorEditor::timerCallback()
 {
+    updateVoicesDisplay();
     updateABButtons();
     updateModelButtons();
     // Always refresh: the modified asterisk must track knob
@@ -382,6 +416,9 @@ void ReviModalAudioProcessorEditor::resized()
     abButtonA.setBounds (selectorRow.removeFromRight (26));
     presetLabel.setBounds (selectorRow.removeFromLeft (56)); selectorRow.removeFromLeft (6);
     presetBox.setBounds (selectorRow.removeFromLeft (230));
+    // Voice readout in the free middle of the selector row
+    // (window x 328..618; A button starts at 638).
+    voicesButton.setBounds (328, 52, 290, 28);
     area.removeFromTop (8);
     auto modelRow = area.removeFromTop (32);
     for (int i = 0; i < 8; ++i)

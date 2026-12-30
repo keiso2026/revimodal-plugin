@@ -109,6 +109,13 @@ private:
     PresetMenuPresenter presetMenuPresenter;
     juce::TextButton abButtonA { "A" }, abCopyButton, abButtonB { "B" };
     juce::TextButton panicButton { "PANIC" };
+    // Voice-count readout (v1.0.6) in the free middle of the
+    // selector row: "Voices n / 32   Peak p   Steals s".
+    // A button so a click resets peak / steals for a fresh
+    // measurement passage.
+    juce::TextButton voicesButton;
+    juce::String lastVoicesText;
+    void updateVoicesDisplay();
     juce::StringArray userPresetNames;
     juce::StringArray factoryPresetNames; // read from the preset parameter
     juce::String currentUserPresetName;

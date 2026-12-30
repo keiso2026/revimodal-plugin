@@ -72,6 +72,10 @@ public:
     // from the message thread; consumed in processBlock.
     void panic() { panicRequested.store (true); }
     int getActiveVoiceCount() const { return dsp.getActiveVoiceCount(); }
+    int getPeakVoiceCount() const { return dsp.getPeakVoiceCount(); }
+    int getVoiceStealCount() const { return dsp.getVoiceStealCount(); }
+    void resetVoiceDiagnostics() { dsp.resetVoiceDiagnostics(); }
+    static constexpr int maxVoices = keisoplug::PluginDSP::maxVoices;
     // Parameter IDs (identifiers: never change after shipping).
     static constexpr const char* outputParameterID  = "output";
     static constexpr const char* presetParameterID  = "preset";
